@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -25,10 +25,14 @@ import { formatDateTime, formatINR, formatShortDay } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useDevice } from '../context/DeviceContext';
 import { ReceiptModal } from '../components/ReceiptModal';
+import { DashboardSkeleton, ErrorBanner } from '../components/Skeletons';
+import { EmptyState } from '../components/EmptyState';
 
 export const DashboardPage: React.FC = () => {
   const { t, language } = useLanguage();
   const { isPhoneUI, openVoiceModal } = useDevice();
+  const navigate = useNavigate();
+  const [actionError, setActionError] = useState<string | null>(null);
   const [receiptState, setReceiptState] = useState<{
     open: boolean;
     sale: Sale | null;
@@ -37,11 +41,18 @@ export const DashboardPage: React.FC = () => {
     upiLink: string;
   }>({ open: false, sale: null, store: null, receiptText: '', upiLink: '' });
 
-  const { data: overview, isLoading } = useQuery({
+  const {
+    data: overview,
+    isLoading,
+    isError,
+    error,
+    refetch
+  } = useQuery({
     queryKey: ['analytics-overview', '14'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const res = await api.get<{ success: boolean; data: AnalyticsOverview }>(
-        '/analytics/overview?days=14'
+        '/analytics/overview?days=14',
+        { signal }
       );
       return res.data;
     }
@@ -49,35 +60,53 @@ export const DashboardPage: React.FC = () => {
 
   const { data: pendingCustomers } = useQuery({
     queryKey: ['customers-pending-dash'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const res = await api.get<{ success: boolean; data: Customer[] }>(
-        '/customers?onlyWithUdhaar=true'
+        '/customers?onlyWithUdhaar=true&limit=10',
+        { signal }
       );
       return res.data;
     }
   });
 
   const openReceipt = async (saleId: string) => {
-    const res = await api.get(`/sales/${saleId}/receipt`);
-    setReceiptState({
-      open: true,
-      sale: res.data.sale,
-      store: res.data.store,
-      receiptText: res.data.receiptText,
-      upiLink: res.data.upiLink
-    });
-  };
-
-  const handleQuickRemind = async (customerId: string) => {
-    const res = await api.get(`/udhaar/reminder/${customerId}?lang=${language}`);
-    if (res.data?.whatsappUrl) {
-      window.open(res.data.whatsappUrl, '_blank', 'noopener,noreferrer');
+    try {
+      setActionError(null);
+      const res = await api.get(`/sales/${saleId}/receipt`);
+      setReceiptState({
+        open: true,
+        sale: res.data.sale,
+        store: res.data.store,
+        receiptText: res.data.receiptText,
+        upiLink: res.data.upiLink
+      });
+    } catch (err: any) {
+      setActionError(err.message || 'Could not load receipt');
     }
   };
 
-  if (isLoading || !overview) {
+  const handleQuickRemind = async (customerId: string) => {
+    try {
+      setActionError(null);
+      const res = await api.get(`/udhaar/reminder/${customerId}?lang=${language}`);
+      if (res.data?.whatsappUrl) {
+        window.open(res.data.whatsappUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err: any) {
+      setActionError(err.message || 'Could not prepare reminder');
+    }
+  };
+
+  if (isLoading) {
+    return <DashboardSkeleton />;
+  }
+
+  if (isError || !overview) {
     return (
-      <div className="py-20 text-center text-sm text-ink-muted">{t('common.loading')}</div>
+      <ErrorBanner
+        message={(error as Error)?.message || 'Failed to load daily shop ledger'}
+        onRetry={() => refetch()}
+      />
     );
   }
 
@@ -109,20 +138,20 @@ export const DashboardPage: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-3 gap-2 pt-3 border-t border-khata-rule">
-            <div>
-              <div className="text-[11px] text-ink-muted">{t('ana.netProfit')}</div>
-              <div className="text-sm font-mono font-medium text-forest mt-0.5">
+            <div className="min-w-0">
+              <div className="text-[11px] text-ink-muted truncate">{t('ana.netProfit')}</div>
+              <div className="text-sm font-mono font-medium text-forest mt-0.5 truncate">
                 {formatINR(overview.netProfit)}
               </div>
             </div>
-            <div>
-              <div className="text-[11px] text-ink-muted">{t('dash.pendingUdhaar')}</div>
-              <div className="text-sm font-mono font-medium text-ochre-dark mt-0.5">
+            <div className="min-w-0">
+              <div className="text-[11px] text-ink-muted truncate">{t('dash.pendingUdhaar')}</div>
+              <div className="text-sm font-mono font-medium text-ochre-dark mt-0.5 truncate">
                 {formatINR(overview.totalUdhaarDue)}
               </div>
             </div>
-            <div>
-              <div className="text-[11px] text-ink-muted">{t('dash.lowStock')}</div>
+            <div className="min-w-0">
+              <div className="text-[11px] text-ink-muted truncate">{t('dash.lowStock')}</div>
               <div className="text-sm font-mono font-medium text-vermilion mt-0.5">
                 {overview.lowStockCount}
               </div>
@@ -214,29 +243,38 @@ export const DashboardPage: React.FC = () => {
               {t('bill.tabHistory')}
             </Link>
           </div>
-          <div className="divide-y divide-khata-rule">
-            {overview.recentSales.slice(0, 5).map((sale) => (
-              <button
-                key={sale._id}
-                type="button"
-                onClick={() => openReceipt(sale._id)}
-                className="w-full py-2.5 flex items-center justify-between gap-3 text-left"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm text-ink-primary truncate">{sale.customerName}</div>
-                  <div className="text-xs text-ink-muted font-mono">
-                    {sale.invoiceNumber} · {sale.paymentMode}
+          {overview.recentSales.length === 0 ? (
+            <EmptyState
+              title="No bills recorded yet"
+              description="Create your first counter bill or use Bol-ke Bill to start tracking sales."
+              actionLabel={t('nav.newBill')}
+              onAction={() => navigate('/billing')}
+            />
+          ) : (
+            <div className="divide-y divide-khata-rule">
+              {overview.recentSales.slice(0, 5).map((sale) => (
+                <button
+                  key={sale._id}
+                  type="button"
+                  onClick={() => openReceipt(sale._id)}
+                  className="w-full py-2.5 flex items-center justify-between gap-3 text-left"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm text-ink-primary truncate">{sale.customerName}</div>
+                    <div className="text-xs text-ink-muted font-mono">
+                      {sale.invoiceNumber} · {sale.paymentMode}
+                    </div>
                   </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="text-sm font-mono font-medium text-ink-primary">
-                    {formatINR(sale.grandTotal)}
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-mono font-medium text-ink-primary">
+                      {formatINR(sale.grandTotal)}
+                    </div>
+                    <div className="text-[11px] text-ochre">{t('dash.viewReceipt')}</div>
                   </div>
-                  <div className="text-[11px] text-ochre">{t('dash.viewReceipt')}</div>
-                </div>
-              </button>
-            ))}
-          </div>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <ReceiptModal
@@ -261,6 +299,7 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {actionError && <ErrorBanner message={actionError} />}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
@@ -487,6 +526,14 @@ export const DashboardPage: React.FC = () => {
           </Link>
         </div>
 
+        {overview.recentSales.length === 0 ? (
+          <EmptyState
+            title="No bills recorded yet"
+            description="Generate your first counter invoice or use Bol-ke Bill to see daily sales here."
+            actionLabel={t('nav.newBill')}
+            onAction={() => navigate('/billing')}
+          />
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead>
@@ -530,6 +577,7 @@ export const DashboardPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
       <ReceiptModal

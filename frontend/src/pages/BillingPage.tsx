@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -23,9 +23,11 @@ import {
   PRODUCT_CATEGORIES,
   UNITS,
   type Customer,
+  type PaginationMeta,
   type PaymentMode,
   type Product,
   type Sale,
+  type SplitPaidMethod,
   type StoreProfile
 } from '@vyapaarflow/shared';
 import { api } from '../lib/api';
@@ -33,12 +35,24 @@ import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { useDevice } from '../context/DeviceContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
   BarcodeScannerModal,
   INDIAN_AUTOFILL_SAMPLES
 } from '../components/BarcodeScannerModal';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { Modal } from '../components/Modal';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { PaginationBar } from '../components/PaginationBar';
+import { EmptyState } from '../components/EmptyState';
+import { CardListSkeleton, ErrorBanner, TableSkeleton } from '../components/Skeletons';
+
+function nextCheckoutKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `vf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 interface CartRow {
   product: Product;
@@ -58,7 +72,7 @@ interface ParkedBill {
 
 export const BillingPage: React.FC = () => {
   const { t } = useLanguage();
-  const { store } = useStore();
+  const { store, canManage } = useStore();
   const {
     isPhoneUI,
     isSimulatedPhone,
@@ -73,8 +87,11 @@ export const BillingPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('All');
   const [historySearch, setHistorySearch] = useState('');
+  const debouncedHistorySearch = useDebouncedValue(historySearch, 300);
+  const [historyPage, setHistoryPage] = useState(1);
 
   const [cart, setCart] = useState<CartRow[]>([]);
+  const [checkoutKey, setCheckoutKey] = useState<string>(() => nextCheckoutKey());
   const [parkedBills, setParkedBills] = useState<ParkedBill[]>(() => {
     try {
       const saved = localStorage.getItem('vf_parked_bills');
@@ -85,10 +102,12 @@ export const BillingPage: React.FC = () => {
   });
   const [billDiscountPercent, setBillDiscountPercent] = useState(0);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('CASH');
+  const [splitPaidMethod, setSplitPaidMethod] = useState<SplitPaidMethod>('CASH');
   const [cashReceived, setCashReceived] = useState('');
   const [splitPaidAmount, setSplitPaidAmount] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [returnTargetSale, setReturnTargetSale] = useState<Sale | null>(null);
 
   const [scannerOpen, setScannerOpen] = useState(false);
   const [newCustomerOpen, setNewCustomerOpen] = useState(false);
@@ -126,39 +145,57 @@ export const BillingPage: React.FC = () => {
     if (tab === 'pos' && !isPhoneUI) searchRef.current?.focus();
   }, [tab, isPhoneUI]);
 
-  const { data: prodData } = useQuery({
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [debouncedHistorySearch]);
+
+  const { data: prodData, isLoading: prodLoading, isError: prodError, refetch: refetchProds } = useQuery({
     queryKey: ['products-catalog'],
-    queryFn: async () => {
-      const res = await api.get('/products');
+    queryFn: async ({ signal }) => {
+      const res = await api.get('/products?limit=200', { signal });
       return res.data.products as Product[];
     }
   });
 
   const { data: customers } = useQuery({
     queryKey: ['customers-list'],
-    queryFn: async () => {
-      const res = await api.get('/customers');
+    queryFn: async ({ signal }) => {
+      const res = await api.get('/customers?limit=200', { signal });
       return res.data as Customer[];
     }
   });
 
   const { data: lastCustomerBill } = useQuery({
     queryKey: ['customer-last-bill', customerId],
-    queryFn: async () => {
-      const res = await api.get(`/sales/customer/${customerId}/last`);
+    queryFn: async ({ signal }) => {
+      const res = await api.get(`/sales/customer/${customerId}/last`, { signal });
       return res.data as Sale | null;
     },
     enabled: !!customerId
   });
 
-  const { data: salesHistory } = useQuery({
-    queryKey: ['sales-history', historySearch],
-    queryFn: async () => {
-      const res = await api.get(`/sales?search=${encodeURIComponent(historySearch)}`);
-      return res.data as Sale[];
+  const {
+    data: salesHistoryRes,
+    isLoading: historyLoading,
+    isError: historyError,
+    refetch: refetchHistory
+  } = useQuery({
+    queryKey: ['sales-history', debouncedHistorySearch, historyPage],
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{
+        success: boolean;
+        data: Sale[];
+        pagination?: PaginationMeta;
+      }>(
+        `/sales?search=${encodeURIComponent(debouncedHistorySearch)}&page=${historyPage}&limit=25`,
+        { signal }
+      );
+      return res;
     },
     enabled: tab === 'history'
   });
+
+  const salesHistory = salesHistoryRes?.data;
 
   const products = prodData || [];
   const categories = useMemo(
@@ -220,6 +257,7 @@ export const BillingPage: React.FC = () => {
       }
       return next;
     });
+    setCheckoutKey(nextCheckoutKey());
     if (pendingVoiceResult.detectedCustomer) {
       setCustomerId(pendingVoiceResult.detectedCustomer._id);
     }
@@ -232,7 +270,7 @@ export const BillingPage: React.FC = () => {
     clearPendingVoiceResult();
   }, [pendingVoiceResult, clearPendingVoiceResult, isPhoneUI]);
 
-  const parkCurrentBill = () => {
+  const parkCurrentBill = useCallback(() => {
     if (cart.length === 0) return;
     const custName = customers?.find((c) => c._id === customerId)?.name || `Bill #${parkedBills.length + 1}`;
     const parked: ParkedBill = {
@@ -246,18 +284,20 @@ export const BillingPage: React.FC = () => {
     };
     setParkedBills((prev) => [parked, ...prev].slice(0, 6));
     setCart([]);
+    setCheckoutKey(nextCheckoutKey());
     setCustomerId('');
     setBillDiscountPercent(0);
     setCashReceived('');
     setSplitPaidAmount('');
     setMobileCartSheetOpen(false);
-  };
+  }, [cart, customers, customerId, parkedBills.length, billDiscountPercent, paymentMode, calculated.grandTotal]);
 
   const resumeParkedBill = (parked: ParkedBill) => {
     if (cart.length > 0) {
       parkCurrentBill();
     }
     setCart(parked.cart);
+    setCheckoutKey(nextCheckoutKey());
     setCustomerId(parked.customerId);
     setBillDiscountPercent(parked.billDiscountPercent);
     setPaymentMode(parked.paymentMode);
@@ -265,17 +305,26 @@ export const BillingPage: React.FC = () => {
     if (isPhoneUI) setMobileCartSheetOpen(true);
   };
 
-  // F4 hotkey on PC to park active bill
+  // F4 hotkey on PC to park active bill (ignored inside text inputs or modals)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'F4' && cart.length > 0) {
-        e.preventDefault();
-        parkCurrentBill();
+      if (e.key !== 'F4' || cart.length === 0) return;
+      const el = e.target as HTMLElement | null;
+      if (
+        el &&
+        (el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.tagName === 'SELECT' ||
+          el.isContentEditable)
+      ) {
+        return;
       }
+      e.preventDefault();
+      parkCurrentBill();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, [cart.length, parkCurrentBill]);
 
   const handleRepeatLastBill = () => {
     if (!lastCustomerBill) {
@@ -299,6 +348,7 @@ export const BillingPage: React.FC = () => {
       return;
     }
     setCart(loaded);
+    setCheckoutKey(nextCheckoutKey());
     setFeedback(null);
   };
 
@@ -308,6 +358,7 @@ export const BillingPage: React.FC = () => {
       setFeedback(`${product.name} is out of stock`);
       return;
     }
+    setCheckoutKey(nextCheckoutKey());
     setCart((prev) => {
       const existing = prev.find((r) => r.product._id === product._id);
       if (existing) {
@@ -325,6 +376,7 @@ export const BillingPage: React.FC = () => {
 
   const updateQty = (productId: string, delta: number) => {
     setFeedback(null);
+    setCheckoutKey(nextCheckoutKey());
     setCart((prev) =>
       prev
         .map((row) => {
@@ -429,6 +481,7 @@ export const BillingPage: React.FC = () => {
             ? 0
             : calculated.grandTotal;
       return api.post('/sales', {
+        idempotencyKey: checkoutKey,
         items: cart.map((r) => ({
           productId: r.product._id,
           quantity: r.quantity,
@@ -436,13 +489,16 @@ export const BillingPage: React.FC = () => {
         })),
         billDiscountPercent,
         paymentMode,
+        ...(paymentMode === 'SPLIT' ? { splitPaidMethod } : {}),
         paidAmount: paidNow,
         customerId: customerId || undefined
       });
     },
     onSuccess: (res) => {
       setCart([]);
+      setCheckoutKey(nextCheckoutKey());
       setBillDiscountPercent(0);
+      setSplitPaidMethod('CASH');
       setCashReceived('');
       setSplitPaidAmount('');
       setFeedback(null);
@@ -474,6 +530,7 @@ export const BillingPage: React.FC = () => {
   const returnSaleMutation = useMutation({
     mutationFn: (saleId: string) => api.post(`/sales/${saleId}/return`),
     onSuccess: () => {
+      setReturnTargetSale(null);
       [
         'sales-history',
         'products-catalog',
@@ -486,7 +543,10 @@ export const BillingPage: React.FC = () => {
         'galla-today'
       ].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
     },
-    onError: (err: any) => setFeedback(err.message)
+    onError: (err: any) => {
+      setReturnTargetSale(null);
+      setFeedback(err.message);
+    }
   });
 
   const openReceipt = async (saleId: string) => {
@@ -697,7 +757,7 @@ export const BillingPage: React.FC = () => {
         )}
 
         {paymentMode === 'SPLIT' && calculated.grandTotal > 0 && (
-          <div className="p-3 rounded-xl bg-khata-raised/70 space-y-2">
+          <div className="p-3 rounded-xl bg-khata-raised/70 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs text-ink-secondary">{t('bill.paidNow')}</label>
               <input
@@ -709,6 +769,25 @@ export const BillingPage: React.FC = () => {
                 placeholder="0"
                 className="khata-input w-28 h-8 text-right font-mono"
               />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-ink-secondary">{t('bill.splitMethod')}</span>
+              <div className="inline-flex p-0.5 rounded-lg bg-khata-card border border-khata-rule">
+                {(['CASH', 'UPI', 'CARD'] as SplitPaidMethod[]).map((method) => (
+                  <button
+                    key={method}
+                    type="button"
+                    onClick={() => setSplitPaidMethod(method)}
+                    className={`h-7 px-2.5 rounded-md text-[11px] font-medium transition-colors ${
+                      splitPaidMethod === method
+                        ? 'bg-ochre text-white'
+                        : 'text-ink-secondary hover:text-ink-primary'
+                    }`}
+                  >
+                    {method}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="flex justify-between text-xs font-medium text-vermilion">
               <span>{t('bill.udhaarAdded')}</span>
@@ -803,10 +882,9 @@ export const BillingPage: React.FC = () => {
         </div>
       </div>
 
-      {feedback && (
-        <div className="px-4 py-3 rounded-xl bg-vermilion-soft border border-vermilion/20 text-vermilion text-sm">
-          {feedback}
-        </div>
+      {feedback && <ErrorBanner message={feedback} />}
+      {prodError && tab === 'pos' && (
+        <ErrorBanner message="Could not load shop catalog" onRetry={() => refetchProds()} />
       )}
 
       {/* Held / Parked Bills Strip */}
@@ -1178,18 +1256,40 @@ export const BillingPage: React.FC = () => {
             </div>
           </div>
 
-          {isPhoneUI ? (
+          {historyError ? (
+            <div className="p-4">
+              <ErrorBanner message="Could not load bill history" onRetry={() => refetchHistory()} />
+            </div>
+          ) : historyLoading ? (
+            <div className="p-4">
+              {isPhoneUI ? <CardListSkeleton count={4} /> : <TableSkeleton rows={5} />}
+            </div>
+          ) : (salesHistory || []).length === 0 ? (
+            <EmptyState
+              title="No matching invoices"
+              description={
+                debouncedHistorySearch
+                  ? 'Try another invoice number, customer name, or mobile number.'
+                  : 'Bills created at the counter will appear here.'
+              }
+              actionLabel={debouncedHistorySearch ? 'Clear search' : t('bill.tabPos')}
+              onAction={() => {
+                if (debouncedHistorySearch) setHistorySearch('');
+                else setTab('pos');
+              }}
+            />
+          ) : isPhoneUI ? (
             <div className="divide-y divide-khata-rule">
               {(salesHistory || []).map((sale) => (
                 <div key={sale._id} className="p-4 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-medium text-ink-primary">{sale.customerName}</div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-ink-primary truncate">{sale.customerName}</div>
                       <div className="text-xs font-mono text-ink-muted">
                         {sale.invoiceNumber} · {sale.paymentMode} · {formatDateTime(sale.createdAt)}
                       </div>
                     </div>
-                    <div className="text-right">
+                    <div className="text-right shrink-0">
                       <div className="num font-medium text-ink-primary">{formatINR(sale.grandTotal)}</div>
                       <span
                         className={`text-[11px] ${
@@ -1209,14 +1309,11 @@ export const BillingPage: React.FC = () => {
                       <ReceiptText className="w-3.5 h-3.5" strokeWidth={1.5} />
                       <span>{t('dash.viewReceipt')}</span>
                     </button>
-                    {sale.status === 'COMPLETED' && (
+                    {canManage && sale.status === 'COMPLETED' && (
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm(`Return ${sale.invoiceNumber} and restore stock?`)) {
-                            returnSaleMutation.mutate(sale._id);
-                          }
-                        }}
+                        onClick={() => setReturnTargetSale(sale)}
+                        aria-label={t('bill.returnBill')}
                         className="btn-secondary h-9 px-3 text-xs text-vermilion"
                       >
                         <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -1273,14 +1370,10 @@ export const BillingPage: React.FC = () => {
                             <ReceiptText className="w-3.5 h-3.5" strokeWidth={1.5} />
                             <span>{t('dash.viewReceipt')}</span>
                           </button>
-                          {sale.status === 'COMPLETED' && (
+                          {canManage && sale.status === 'COMPLETED' && (
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(`Return ${sale.invoiceNumber} and restore stock?`)) {
-                                  returnSaleMutation.mutate(sale._id);
-                                }
-                              }}
+                              onClick={() => setReturnTargetSale(sale)}
                               className="btn-ghost h-8 px-2.5 text-xs text-vermilion hover:bg-vermilion-soft"
                             >
                               <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -1295,6 +1388,10 @@ export const BillingPage: React.FC = () => {
               </table>
             </div>
           )}
+          <PaginationBar
+            pagination={salesHistoryRes?.pagination}
+            onPageChange={setHistoryPage}
+          />
         </div>
       )}
 
@@ -1484,6 +1581,11 @@ export const BillingPage: React.FC = () => {
             </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-khata-rule">
+              {!canManage && (
+                <span className="mr-auto text-xs text-ink-muted self-center">
+                  Owner or manager required to add new items
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => setScannedNewProduct(null)}
@@ -1493,7 +1595,7 @@ export const BillingPage: React.FC = () => {
               </button>
               <button
                 type="submit"
-                disabled={createScannedProductMutation.isPending}
+                disabled={!canManage || createScannedProductMutation.isPending}
                 className="btn-primary"
               >
                 {t('voice.saveAndAdd')}
@@ -1502,6 +1604,21 @@ export const BillingPage: React.FC = () => {
           </form>
         )}
       </Modal>
+
+      <ConfirmModal
+        open={!!returnTargetSale}
+        title={t('bill.returnBill')}
+        description={
+          returnTargetSale
+            ? `Return invoice ${returnTargetSale.invoiceNumber} (${formatINR(returnTargetSale.grandTotal)})? Shelf stock will be restored and any pending Udhaar from this bill will be reversed.`
+            : ''
+        }
+        confirmLabel={t('bill.returnBill')}
+        destructive
+        isLoading={returnSaleMutation.isPending}
+        onConfirm={() => returnTargetSale && returnSaleMutation.mutate(returnTargetSale._id)}
+        onCancel={() => setReturnTargetSale(null)}
+      />
 
       <ReceiptModal
         open={receiptState.open}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutGrid,
@@ -15,7 +15,8 @@ import {
   Monitor,
   Smartphone,
   Menu,
-  X
+  X,
+  LogOut
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import type { AppLanguage } from '@vyapaarflow/shared';
@@ -23,7 +24,10 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { useDevice } from '../context/DeviceContext';
 import { api } from '../lib/api';
-import { VoiceBillModal } from './VoiceBillModal';
+
+const VoiceBillModal = lazy(() =>
+  import('./VoiceBillModal').then((m) => ({ default: m.VoiceBillModal }))
+);
 
 const LANG_OPTIONS: { code: AppLanguage; label: string; short: string }[] = [
   { code: 'en', label: 'EN', short: 'EN' },
@@ -33,21 +37,23 @@ const LANG_OPTIONS: { code: AppLanguage; label: string; short: string }[] = [
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t, language, setLanguage } = useLanguage();
-  const { store } = useStore();
+  const { store, user, logout } = useStore();
   const {
     isPhoneUI,
     isSimulatedPhone,
     isRealDesktopViewport,
     setMode,
+    voiceModalOpen,
     openVoiceModal
   } = useDevice();
   const navigate = useNavigate();
   const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
+  const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
 
   const { data: prodMeta } = useQuery({
     queryKey: ['products-alerts'],
-    queryFn: async () => {
-      const res = await api.get('/products');
+    queryFn: async ({ signal }) => {
+      const res = await api.get('/products?limit=1', { signal });
       return res.data;
     },
     staleTime: 30_000
@@ -88,9 +94,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     ];
 
     const phoneShell = (
-      <div className="min-h-screen flex flex-col bg-khata-bg text-ink-primary relative">
+      <div className="min-h-screen flex flex-col bg-khata-bg text-ink-primary relative overflow-x-clip">
         {/* Compact Mobile Top Bar */}
-        <header className="h-14 px-4 bg-khata-card border-b border-khata-rule flex items-center justify-between gap-2 sticky top-0 z-30">
+        <header className="h-14 px-3.5 bg-khata-card border-b border-khata-rule flex items-center justify-between gap-2 sticky top-0 z-30">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-ochre text-white flex items-center justify-center font-mono text-xs font-medium shrink-0">
               VF
@@ -99,7 +105,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               <div className="text-sm font-medium text-ink-primary truncate">
                 {store?.name || 'VyapaarFlow'}
               </div>
-              <div className="text-[11px] text-ink-muted">{t('device.phoneMode')}</div>
+              <div className="text-[11px] text-ink-muted truncate">{t('device.phoneMode')}</div>
             </div>
           </div>
 
@@ -127,7 +133,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         </header>
 
         {/* Pocket Dukaan Content Stream */}
-        <main className="flex-1 px-4 py-4 pb-24">{children}</main>
+        <main className="flex-1 px-3.5 py-4 pb-24 min-w-0">{children}</main>
 
         {/* Mobile "More" Bottom Sheet Drawer */}
         {moreDrawerOpen && (
@@ -147,11 +153,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 <button
                   type="button"
                   onClick={() => setMoreDrawerOpen(false)}
+                  aria-label="Close menu"
                   className="w-8 h-8 rounded-lg bg-khata-raised flex items-center justify-center"
                 >
                   <X className="w-4 h-4" strokeWidth={1.5} />
                 </button>
               </div>
+
               <div className="grid grid-cols-2 gap-2.5">
                 {moreItems.map((item) => {
                   const Icon = item.icon;
@@ -179,6 +187,27 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   );
                 })}
               </div>
+
+              {/* Account & Sign Out */}
+              <div className="pt-3 border-t border-khata-rule flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-ink-primary truncate">{user?.name}</div>
+                  <div className="text-[11px] font-mono text-ink-muted truncate">
+                    {user?.role} · {user?.email}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreDrawerOpen(false);
+                    logout();
+                  }}
+                  className="btn-secondary h-9 px-3 text-xs text-vermilion shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{t('auth.signOut')}</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -198,7 +227,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             }
           >
             <LayoutGrid className="w-5 h-5" strokeWidth={1.5} />
-            <span>{t('nav.overview')}</span>
+            <span className="truncate max-w-full px-1">{t('nav.overview')}</span>
           </NavLink>
 
           <NavLink
@@ -210,7 +239,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             }
           >
             <ReceiptText className="w-5 h-5" strokeWidth={1.5} />
-            <span>{t('nav.billing').split(' ')[0]}</span>
+            <span className="truncate max-w-full px-1">{t('nav.billing').split(' ')[0]}</span>
           </NavLink>
 
           {/* Center Floating Voice Bill Maker FAB */}
@@ -237,7 +266,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             }
           >
             <BookOpen className="w-5 h-5" strokeWidth={1.5} />
-            <span>{t('common.udhaar')}</span>
+            <span className="truncate max-w-full px-1">{t('common.udhaar')}</span>
           </NavLink>
 
           <button
@@ -250,7 +279,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </button>
         </nav>
 
-        <VoiceBillModal />
+        {voiceModalOpen && (
+          <Suspense fallback={null}>
+            <VoiceBillModal />
+          </Suspense>
+        )}
       </div>
     );
 
@@ -268,7 +301,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   }
 
   // =========================================================================
-  // PC / DESKTOP UI: "Cash Counter Terminal" Wide Workspace
+  // PC / TABLET UI: "Cash Counter Terminal" Wide Workspace
+  // Sidebar collapses to a clean slide-over drawer below lg (1024px)
   // =========================================================================
   const primaryNav = [
     { to: '/dashboard', label: t('nav.overview'), icon: LayoutGrid },
@@ -282,12 +316,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   const businessNav = [{ to: '/plans', label: t('nav.plans'), icon: SlidersHorizontal }];
 
-  return (
-    <div className="min-h-screen flex bg-khata-bg text-ink-primary">
-      {/* Desktop Warm Khata Sidebar */}
-      <aside className="flex flex-col w-[248px] shrink-0 bg-khata-sidebar border-r border-khata-rule">
-        <div className="h-[60px] px-4 flex items-center gap-2.5 border-b border-khata-rule">
-          <div className="w-8 h-8 rounded-lg bg-ochre text-white flex items-center justify-center font-mono text-xs font-medium tracking-tight">
+  const renderSidebarContent = (onNavigate?: () => void) => (
+    <>
+      <div className="h-[60px] px-4 flex items-center justify-between gap-2.5 border-b border-khata-rule">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-ochre text-white flex items-center justify-center font-mono text-xs font-medium tracking-tight shrink-0">
             VF
           </div>
           <div className="min-w-0">
@@ -297,109 +330,176 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <div className="text-[12px] text-ink-muted mt-1 truncate">{t('app.tagline')}</div>
           </div>
         </div>
-
-        <div className="flex-1 px-3 py-4 overflow-y-auto">
-          <div className="px-2 pb-2 text-[12px] text-ink-muted">{t('nav.operations')}</div>
-          <nav className="space-y-1">
-            {primaryNav.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    `h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-[14px] transition-colors duration-150 ${
-                      isActive
-                        ? 'bg-khata-card text-ink-primary font-medium shadow-khata border-l-2 border-ochre rounded-l-none'
-                        : 'text-ink-secondary hover:text-ink-primary hover:bg-khata-raised/70'
-                    }`
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      <Icon
-                        className={`w-[18px] h-[18px] shrink-0 ${
-                          isActive ? 'text-ochre' : 'text-ink-muted'
-                        }`}
-                        strokeWidth={1.5}
-                      />
-                      <span className="truncate">{item.label}</span>
-                      {item.badge !== undefined && (
-                        <span className="ml-auto font-mono text-[11px] text-vermilion bg-vermilion-soft px-1.5 py-0.5 rounded">
-                          {item.badge}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </NavLink>
-              );
-            })}
-          </nav>
-
-          <div className="px-2 pt-6 pb-2 text-[12px] text-ink-muted">{t('nav.account')}</div>
-          <nav className="space-y-1">
-            {businessNav.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    `h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-[14px] transition-colors duration-150 ${
-                      isActive
-                        ? 'bg-khata-card text-ink-primary font-medium shadow-khata border-l-2 border-ochre rounded-l-none'
-                        : 'text-ink-secondary hover:text-ink-primary hover:bg-khata-raised/70'
-                    }`
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      <Icon
-                        className={`w-[18px] h-[18px] shrink-0 ${
-                          isActive ? 'text-ochre' : 'text-ink-muted'
-                        }`}
-                        strokeWidth={1.5}
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </>
-                  )}
-                </NavLink>
-              );
-            })}
-          </nav>
-        </div>
-
-        <div className="p-3 border-t border-khata-rule">
-          <NavLink
-            to="/plans"
-            className="block p-3 rounded-xl bg-khata-card border border-khata-rule hover:border-khata-rule-strong transition-colors"
+        {onNavigate && (
+          <button
+            type="button"
+            onClick={onNavigate}
+            aria-label="Close sidebar"
+            className="lg:hidden w-8 h-8 rounded-lg hover:bg-khata-raised flex items-center justify-center text-ink-secondary"
           >
-            <div className="text-[13px] font-medium text-ink-primary truncate">
-              {store?.name || 'VyapaarFlow Store'}
-            </div>
-            <div className="mt-1.5 flex items-center justify-between text-[12px] text-ink-muted">
-              <span>{store?.city || 'Pune'}</span>
-              <span className="font-mono text-ochre-dark">
-                {store?.subscription?.planId || 'PRO'}
-              </span>
-            </div>
-          </NavLink>
+            <X className="w-4 h-4" strokeWidth={1.5} />
+          </button>
+        )}
+      </div>
+
+      <div className="flex-1 px-3 py-4 overflow-y-auto">
+        <div className="px-2 pb-2 text-[12px] text-ink-muted">{t('nav.operations')}</div>
+        <nav className="space-y-1">
+          {primaryNav.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  `h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-[14px] transition-colors duration-150 ${
+                    isActive
+                      ? 'bg-khata-card text-ink-primary font-medium shadow-khata border-l-2 border-ochre rounded-l-none'
+                      : 'text-ink-secondary hover:text-ink-primary hover:bg-khata-raised/70'
+                  }`
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <Icon
+                      className={`w-[18px] h-[18px] shrink-0 ${
+                        isActive ? 'text-ochre' : 'text-ink-muted'
+                      }`}
+                      strokeWidth={1.5}
+                    />
+                    <span className="truncate">{item.label}</span>
+                    {item.badge !== undefined && (
+                      <span className="ml-auto font-mono text-[11px] text-vermilion bg-vermilion-soft px-1.5 py-0.5 rounded">
+                        {item.badge}
+                      </span>
+                    )}
+                  </>
+                )}
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        <div className="px-2 pt-6 pb-2 text-[12px] text-ink-muted">{t('nav.account')}</div>
+        <nav className="space-y-1">
+          {businessNav.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  `h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-[14px] transition-colors duration-150 ${
+                    isActive
+                      ? 'bg-khata-card text-ink-primary font-medium shadow-khata border-l-2 border-ochre rounded-l-none'
+                      : 'text-ink-secondary hover:text-ink-primary hover:bg-khata-raised/70'
+                  }`
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <Icon
+                      className={`w-[18px] h-[18px] shrink-0 ${
+                        isActive ? 'text-ochre' : 'text-ink-muted'
+                      }`}
+                      strokeWidth={1.5}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </>
+                )}
+              </NavLink>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className="p-3 border-t border-khata-rule space-y-2">
+        <NavLink
+          to="/plans"
+          onClick={onNavigate}
+          className="block p-3 rounded-xl bg-khata-card border border-khata-rule hover:border-khata-rule-strong transition-colors"
+        >
+          <div className="text-[13px] font-medium text-ink-primary truncate">
+            {store?.name || 'VyapaarFlow Store'}
+          </div>
+          <div className="mt-1 flex items-center justify-between text-[12px] text-ink-muted">
+            <span className="truncate">{store?.city || 'Pune'}</span>
+            <span className="font-mono text-ochre-dark shrink-0">
+              {store?.subscription?.planId || 'PRO'}
+            </span>
+          </div>
+        </NavLink>
+
+        <div className="px-2 py-1.5 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-ink-primary truncate">{user?.name}</div>
+            <div className="text-[10px] font-mono text-ink-muted uppercase">{user?.role}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate?.();
+              logout();
+            }}
+            className="btn-ghost h-8 px-2 text-xs text-ink-secondary hover:text-vermilion shrink-0"
+            title={t('auth.signOut')}
+            aria-label={t('auth.signOut')}
+          >
+            <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
         </div>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-khata-bg text-ink-primary overflow-x-clip">
+      {/* Desktop Warm Khata Sidebar (>= 1024px) */}
+      <aside className="hidden lg:flex flex-col w-[248px] shrink-0 bg-khata-sidebar border-r border-khata-rule">
+        {renderSidebarContent()}
       </aside>
 
-      {/* Main Desktop Workspace */}
+      {/* Tablet Slide-Over Drawer (768px - 1023px) */}
+      {tabletDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-ink-primary/35 lg:hidden flex"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setTabletDrawerOpen(false);
+          }}
+        >
+          <aside className="w-[260px] max-w-[82vw] h-full bg-khata-sidebar border-r border-khata-rule flex flex-col shadow-sheet">
+            {renderSidebarContent(() => setTabletDrawerOpen(false))}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Desktop / Tablet Workspace */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-[60px] px-6 lg:px-8 bg-khata-card border-b border-khata-rule flex items-center justify-between gap-3 sticky top-0 z-30">
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-ink-primary truncate">
-              {store?.name || 'VyapaarFlow'}
+        <header className="h-[60px] px-4 lg:px-8 bg-khata-card border-b border-khata-rule flex items-center justify-between gap-2 sticky top-0 z-30">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setTabletDrawerOpen(true)}
+              aria-label="Open navigation menu"
+              className="lg:hidden w-9 h-9 rounded-lg bg-khata-raised border border-khata-rule flex items-center justify-center text-ink-primary shrink-0"
+            >
+              <Menu className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-ink-primary truncate">
+                {store?.name || 'VyapaarFlow'}
+              </div>
+              {store?.gstin && (
+                <div className="hidden sm:block text-[11px] font-mono text-ink-muted truncate">
+                  GSTIN {store.gstin}
+                </div>
+              )}
             </div>
-            {store?.gstin && (
-              <div className="text-[11px] font-mono text-ink-muted">GSTIN {store.gstin}</div>
-            )}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {alertCount > 0 && (
               <NavLink
                 to="/inventory?tab=reorder"
@@ -424,7 +524,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 title={t('device.pcMode')}
               >
                 <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>PC</span>
+                <span className="hidden xl:inline">PC</span>
               </button>
               <button
                 type="button"
@@ -433,7 +533,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 title={t('device.phoneMode')}
               >
                 <Smartphone className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Phone</span>
+                <span className="hidden xl:inline">Phone</span>
               </button>
             </div>
 
@@ -444,7 +544,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   key={opt.code}
                   type="button"
                   onClick={() => setLanguage(opt.code)}
-                  className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors ${
+                  className={`h-7 px-2 lg:px-2.5 rounded-md text-xs font-medium transition-colors ${
                     language === opt.code
                       ? 'bg-khata-card text-ink-primary shadow-khata'
                       : 'text-ink-secondary hover:text-ink-primary'
@@ -459,30 +559,34 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <button
               type="button"
               onClick={openVoiceModal}
-              className="btn-secondary h-9 px-3 text-xs"
+              className="btn-secondary h-9 px-2.5 lg:px-3 text-xs"
             >
               <Mic className="w-4 h-4 text-ochre" strokeWidth={1.5} />
-              <span>{t('voice.shortBtn')}</span>
-              <span className="keycap">F8</span>
+              <span className="hidden sm:inline">{t('voice.shortBtn')}</span>
+              <span className="hidden xl:inline-flex keycap">F8</span>
             </button>
 
             {/* Primary CTA (F2) */}
-            <NavLink to="/billing" className="btn-primary h-9 px-3.5">
+            <NavLink to="/billing" className="btn-primary h-9 px-3 lg:px-3.5">
               <Plus className="w-4 h-4" strokeWidth={1.75} />
               <span>{t('nav.newBill')}</span>
-              <span className="inline-flex items-center px-1.5 h-5 rounded text-[11px] font-mono bg-white/15 text-white">
+              <span className="hidden xl:inline-flex items-center px-1.5 h-5 rounded text-[11px] font-mono bg-white/15 text-white">
                 F2
               </span>
             </NavLink>
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-[1440px] mx-auto px-6 lg:px-8 py-6 pb-10">
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 lg:px-8 py-5 lg:py-6 pb-10 min-w-0">
           {children}
         </main>
       </div>
 
-      <VoiceBillModal />
+      {voiceModalOpen && (
+        <Suspense fallback={null}>
+          <VoiceBillModal />
+        </Suspense>
+      )}
     </div>
   );
 };

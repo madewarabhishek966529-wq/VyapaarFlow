@@ -1,20 +1,39 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check } from 'lucide-react';
-import type { AppLanguage, PlanId, SubscriptionPlanDef } from '@vyapaarflow/shared';
+import { Check, UserPlus } from 'lucide-react';
+import type { AppLanguage, PlanId, SubscriptionPlanDef, UserRole } from '@vyapaarflow/shared';
 import { api } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useStore } from '../context/StoreContext';
+import { ErrorBanner, TableSkeleton } from '../components/Skeletons';
+
+interface StaffMember {
+  _id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  isActive: boolean;
+  createdAt?: string;
+}
 
 export const PlansSettingsPage: React.FC = () => {
   const { t, setLanguage } = useLanguage();
-  const { store, updateStore, refreshStore } = useStore();
+  const { store, canManage, isOwner, updateStore, refreshStore } = useStore();
   const queryClient = useQueryClient();
 
-  const [tab, setTab] = useState<'plans' | 'settings'>('plans');
+  const [tab, setTab] = useState<'plans' | 'settings' | 'staff'>('plans');
   const [cycle, setCycle] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  const [staffForm, setStaffForm] = useState({
+    name: '',
+    email: '',
+    password: '',
+    role: 'CASHIER' as 'MANAGER' | 'CASHIER'
+  });
 
   const [form, setForm] = useState({
     name: '',
@@ -57,8 +76,8 @@ export const PlansSettingsPage: React.FC = () => {
 
   const { data: subData } = useQuery({
     queryKey: ['subscriptions'],
-    queryFn: async () => {
-      const res = await api.get('/subscriptions');
+    queryFn: async ({ signal }) => {
+      const res = await api.get('/subscriptions', { signal });
       return res.data as {
         plans: SubscriptionPlanDef[];
         current: NonNullable<typeof store>['subscription'];
@@ -68,24 +87,63 @@ export const PlansSettingsPage: React.FC = () => {
     }
   });
 
+  const { data: staffList, isLoading: staffLoading } = useQuery({
+    queryKey: ['store-staff'],
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{ success: boolean; data: StaffMember[] }>('/auth/staff', {
+        signal
+      });
+      return res.data;
+    },
+    enabled: isOwner && tab === 'staff'
+  });
+
   const activateMutation = useMutation({
     mutationFn: (planId: PlanId) => api.post('/subscriptions/activate', { planId, cycle }),
     onSuccess: async (res) => {
+      setErrorMsg(null);
       setNotice(res.message || 'Subscription updated');
       queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
       await refreshStore();
-    }
+    },
+    onError: (err: any) => setErrorMsg(err.message || 'Could not update subscription')
+  });
+
+  const createStaffMutation = useMutation({
+    mutationFn: () =>
+      api.post('/auth/staff', {
+        name: staffForm.name.trim(),
+        email: staffForm.email.trim(),
+        password: staffForm.password,
+        role: staffForm.role
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setNotice('Staff member account created');
+      setStaffForm({ name: '', email: '', password: '', role: 'CASHIER' });
+      queryClient.invalidateQueries({ queryKey: ['store-staff'] });
+      setTimeout(() => setNotice(null), 3500);
+    },
+    onError: (err: any) => setErrorMsg(err.message || 'Could not add staff account')
   });
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateStore({
-      ...form,
-      nextInvoiceNumber: Number(form.nextInvoiceNumber) || 1
-    });
-    setLanguage(form.language);
-    setNotice(t('plan.saved'));
-    setTimeout(() => setNotice(null), 3000);
+    setErrorMsg(null);
+    setSavingSettings(true);
+    try {
+      await updateStore({
+        ...form,
+        nextInvoiceNumber: Number(form.nextInvoiceNumber) || 1
+      });
+      setLanguage(form.language);
+      setNotice(t('plan.saved'));
+      setTimeout(() => setNotice(null), 3000);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not save shop profile');
+    } finally {
+      setSavingSettings(false);
+    }
   };
 
   const currentPlanId = subData?.current?.planId || store?.subscription?.planId || 'PRO';
@@ -102,11 +160,11 @@ export const PlansSettingsPage: React.FC = () => {
           <p className="text-sm text-ink-secondary mt-1">{t('plan.subtitle')}</p>
         </div>
 
-        <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
+        <div className="inline-flex flex-wrap p-1 rounded-lg bg-khata-raised border border-khata-rule">
           <button
             type="button"
             onClick={() => setTab('plans')}
-            className={`h-8 px-4 rounded-md text-xs font-medium transition-colors ${
+            className={`h-8 px-3.5 rounded-md text-xs font-medium transition-colors ${
               tab === 'plans' ? 'bg-khata-card text-ink-primary shadow-khata' : 'text-ink-secondary'
             }`}
           >
@@ -115,7 +173,7 @@ export const PlansSettingsPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setTab('settings')}
-            className={`h-8 px-4 rounded-md text-xs font-medium transition-colors ${
+            className={`h-8 px-3.5 rounded-md text-xs font-medium transition-colors ${
               tab === 'settings'
                 ? 'bg-khata-card text-ink-primary shadow-khata'
                 : 'text-ink-secondary'
@@ -123,8 +181,23 @@ export const PlansSettingsPage: React.FC = () => {
           >
             {t('plan.tabSettings')}
           </button>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setTab('staff')}
+              className={`h-8 px-3.5 rounded-md text-xs font-medium transition-colors ${
+                tab === 'staff'
+                  ? 'bg-khata-card text-ink-primary shadow-khata'
+                  : 'text-ink-secondary'
+              }`}
+            >
+              {t('plan.tabStaff')}
+            </button>
+          )}
         </div>
       </div>
+
+      {errorMsg && <ErrorBanner message={errorMsg} />}
 
       {notice && (
         <div className="px-4 py-3 rounded-xl bg-forest-soft border border-forest/20 text-forest text-sm">
@@ -246,13 +319,20 @@ export const PlansSettingsPage: React.FC = () => {
 
                   <button
                     type="button"
-                    disabled={activateMutation.isPending || (isCurrent && subData?.current?.cycle === cycle)}
+                    disabled={
+                      !isOwner ||
+                      activateMutation.isPending ||
+                      (isCurrent && subData?.current?.cycle === cycle)
+                    }
+                    title={!isOwner ? 'Only the shop owner can change subscription plans' : undefined}
                     onClick={() => activateMutation.mutate(plan.id)}
                     className={isCurrent ? 'btn-secondary w-full' : 'btn-primary w-full'}
                   >
                     {isCurrent && subData?.current?.cycle === cycle
                       ? t('plan.activeBadge')
-                      : t('plan.activate')}
+                      : !isOwner
+                        ? 'Owner only'
+                        : t('plan.activate')}
                   </button>
                 </div>
               );
@@ -265,34 +345,146 @@ export const PlansSettingsPage: React.FC = () => {
               <div className="px-6 py-4 border-b border-khata-rule">
                 <h3 className="text-sm font-medium text-ink-primary">{t('plan.billingHistory')}</h3>
               </div>
-              <table className="w-full text-sm text-left">
-                <thead>
-                  <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
-                    <th className="py-2.5 px-6 font-medium">Reference</th>
-                    <th className="py-2.5 px-4 font-medium">Plan</th>
-                    <th className="py-2.5 px-4 font-medium">{t('common.date')}</th>
-                    <th className="py-2.5 px-6 font-medium text-right">{t('common.amount')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-khata-rule">
-                  {subData!.current.history.map((item, idx) => (
-                    <tr key={`${item.reference}-${idx}`}>
-                      <td className="py-3 px-6 font-mono text-xs">{item.reference}</td>
-                      <td className="py-3 px-4 text-xs">
-                        {item.planId} ({item.cycle})
-                      </td>
-                      <td className="py-3 px-4 text-xs text-ink-muted">
-                        {formatDate(item.activatedAt)}
-                      </td>
-                      <td className="py-3 px-6 text-right num font-medium">
-                        {formatINR(item.amount)}
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead>
+                    <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                      <th className="py-2.5 px-6 font-medium">Reference</th>
+                      <th className="py-2.5 px-4 font-medium">Plan</th>
+                      <th className="py-2.5 px-4 font-medium">{t('common.date')}</th>
+                      <th className="py-2.5 px-6 font-medium text-right">{t('common.amount')}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-khata-rule">
+                    {subData!.current.history.map((item, idx) => (
+                      <tr key={`${item.reference}-${idx}`}>
+                        <td className="py-3 px-6 font-mono text-xs">{item.reference}</td>
+                        <td className="py-3 px-4 text-xs">
+                          {item.planId} ({item.cycle})
+                        </td>
+                        <td className="py-3 px-4 text-xs text-ink-muted">
+                          {formatDate(item.activatedAt)}
+                        </td>
+                        <td className="py-3 px-6 text-right num font-medium">
+                          {formatINR(item.amount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
+        </div>
+      ) : tab === 'staff' && isOwner ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              createStaffMutation.mutate();
+            }}
+            className="khata-card p-5 space-y-4 lg:col-span-5"
+          >
+            <div>
+              <h2 className="text-base font-medium text-ink-primary">{t('plan.addStaff')}</h2>
+              <p className="text-xs text-ink-muted mt-0.5">
+                Cashiers can bill and collect Udhaar; managers can also edit stock and handle returns.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs text-ink-secondary mb-1">Full name</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={staffForm.name}
+                onChange={(e) => setStaffForm((f) => ({ ...f, name: e.target.value }))}
+                className="khata-input"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-ink-secondary mb-1">{t('auth.email')}</label>
+              <input
+                type="email"
+                required
+                value={staffForm.email}
+                onChange={(e) => setStaffForm((f) => ({ ...f, email: e.target.value }))}
+                className="khata-input"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-ink-secondary mb-1">Role</label>
+                <select
+                  value={staffForm.role}
+                  onChange={(e) =>
+                    setStaffForm((f) => ({ ...f, role: e.target.value as 'MANAGER' | 'CASHIER' }))
+                  }
+                  className="khata-select w-full"
+                >
+                  <option value="CASHIER">Cashier</option>
+                  <option value="MANAGER">Manager</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-ink-secondary mb-1">Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={staffForm.password}
+                  onChange={(e) => setStaffForm((f) => ({ ...f, password: e.target.value }))}
+                  className="khata-input"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={createStaffMutation.isPending}
+              className="btn-primary w-full"
+            >
+              <UserPlus className="w-4 h-4" strokeWidth={1.5} />
+              <span>{t('plan.addStaff')}</span>
+            </button>
+          </form>
+
+          <div className="lg:col-span-7">
+            {staffLoading ? (
+              <TableSkeleton rows={3} />
+            ) : (
+              <div className="khata-card overflow-hidden">
+                <div className="px-5 py-4 border-b border-khata-rule">
+                  <h2 className="text-base font-medium text-ink-primary">{t('plan.tabStaff')}</h2>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead>
+                      <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                        <th className="py-3 px-5 font-medium">Name</th>
+                        <th className="py-3 px-4 font-medium">Email</th>
+                        <th className="py-3 px-5 font-medium text-right">Role</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-khata-rule">
+                      {(staffList || []).map((member) => (
+                        <tr key={member._id}>
+                          <td className="py-3 px-5 font-medium text-ink-primary">{member.name}</td>
+                          <td className="py-3 px-4 font-mono text-xs text-ink-secondary">
+                            {member.email}
+                          </td>
+                          <td className="py-3 px-5 text-right">
+                            <span className="px-2 py-0.5 rounded bg-khata-raised font-mono text-xs text-ink-primary">
+                              {member.role}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <form onSubmit={handleSaveSettings} className="khata-card p-6 space-y-5 max-w-3xl">
@@ -433,9 +625,18 @@ export const PlansSettingsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex justify-end pt-3 border-t border-khata-rule">
-            <button type="submit" className="btn-primary">
-              {t('common.save')}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-khata-rule">
+            {!canManage && (
+              <span className="text-xs text-ink-muted">
+                Shop owner or manager role required to edit shop settings.
+              </span>
+            )}
+            <button
+              type="submit"
+              disabled={!canManage || savingSettings}
+              className="btn-primary ml-auto"
+            >
+              {savingSettings ? 'Saving...' : t('common.save')}
             </button>
           </div>
         </form>

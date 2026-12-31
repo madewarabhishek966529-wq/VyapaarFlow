@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BrowserMultiFormatReader } from '@zxing/browser';
 import { Camera, Search } from 'lucide-react';
 import { Modal } from './Modal';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -48,12 +47,13 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       }
     };
 
+    // Dynamic import keeps ~443 KB of @zxing out of initial page loads until camera opens
     const start = async () => {
       try {
+        const { BrowserMultiFormatReader } = await import('@zxing/browser');
+        if (!active || !videoRef.current) return;
         const reader = new BrowserMultiFormatReader();
-        if (!videoRef.current) return;
         try {
-          // Prefer rear camera on mobile devices for scanning packaged Indian goods
           controls = await reader.decodeFromConstraints(
             { video: { facingMode: { ideal: 'environment' } } },
             videoRef.current,

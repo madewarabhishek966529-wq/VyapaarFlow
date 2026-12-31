@@ -1,7 +1,5 @@
 import React, { useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import html2canvas from 'html2canvas';
-import jsPDF from 'jspdf';
 import { Printer, Download, ReceiptText, FileText, QrCode } from 'lucide-react';
 import type { Sale, StoreProfile } from '@vyapaarflow/shared';
 import { Modal } from './Modal';
@@ -32,10 +30,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   if (!sale) return null;
 
+  // Dynamic import keeps ~695 KB of html2canvas + jsPDF out of initial page loads
   const handleDownloadPdf = async () => {
     if (!invoiceRef.current) return;
     setExporting(true);
     try {
+      const [{ default: html2canvas }, { default: jsPDF }] = await Promise.all([
+        import('html2canvas'),
+        import('jspdf')
+      ]);
       const canvas = await html2canvas(invoiceRef.current, { scale: 2, backgroundColor: '#ffffff' });
       const imgData = canvas.toDataURL('image/png');
       const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -57,9 +60,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       maxWidth="max-w-3xl"
     >
       <div className="space-y-4">
-        {/* Format Switcher & Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
+          <div className="inline-flex flex-wrap p-1 rounded-lg bg-khata-raised border border-khata-rule">
             <button
               type="button"
               onClick={() => setTab('thermal')}
@@ -103,7 +105,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 className="btn-secondary h-9 px-3 text-xs"
               >
                 <Download className="w-4 h-4" strokeWidth={1.5} />
-                <span>{t('common.downloadPdf')}</span>
+                <span>{exporting ? 'Preparing...' : t('common.downloadPdf')}</span>
               </button>
             )}
             <button
@@ -117,7 +119,6 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           </div>
         </div>
 
-        {/* 58mm Thermal Digital Receipt */}
         {tab === 'thermal' && (
           <div className="print-area mx-auto max-w-[330px] bg-white border border-khata-rule-strong rounded-xl p-5 shadow-khata">
             <pre className="font-mono text-[12px] leading-relaxed text-ink-primary whitespace-pre-wrap">
@@ -134,11 +135,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           </div>
         )}
 
-        {/* A4 GST Tax Invoice */}
         {tab === 'invoice' && (
           <div
             ref={invoiceRef}
-            className="print-area bg-white border border-khata-rule-strong rounded-xl p-6 sm:p-8 text-ink-primary space-y-5"
+            className="print-area bg-white border border-khata-rule-strong rounded-xl p-4 sm:p-8 text-ink-primary space-y-5"
           >
             <div className="flex flex-wrap justify-between gap-4 pb-4 border-b border-khata-rule-strong">
               <div>
@@ -177,39 +177,41 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               </div>
             </div>
 
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="border-y border-khata-rule-strong bg-khata-bg/60 text-ink-secondary">
-                  <th className="py-2 px-2 text-left font-medium">#</th>
-                  <th className="py-2 px-2 text-left font-medium">Item</th>
-                  <th className="py-2 px-2 text-right font-medium">Qty</th>
-                  <th className="py-2 px-2 text-right font-medium">Rate</th>
-                  <th className="py-2 px-2 text-right font-medium">GST</th>
-                  <th className="py-2 px-2 text-right font-medium">Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-khata-rule">
-                {sale.items.map((item, idx) => (
-                  <tr key={`${item.productId}-${idx}`}>
-                    <td className="py-2 px-2 font-mono text-ink-muted">{idx + 1}</td>
-                    <td className="py-2 px-2">
-                      <div className="font-medium">{item.productName}</div>
-                      <div className="text-[11px] font-mono text-ink-muted">{item.sku}</div>
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono">
-                      {item.quantity} {item.unit}
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono">{formatINR(item.unitPrice, 2)}</td>
-                    <td className="py-2 px-2 text-right font-mono">
-                      {item.gstRate}% ({formatINR(item.gstAmount, 2)})
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono font-medium">
-                      {formatINR(item.lineTotal, 2)}
-                    </td>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[460px] text-xs border-collapse">
+                <thead>
+                  <tr className="border-y border-khata-rule-strong bg-khata-bg/60 text-ink-secondary">
+                    <th className="py-2 px-2 text-left font-medium">#</th>
+                    <th className="py-2 px-2 text-left font-medium">Item</th>
+                    <th className="py-2 px-2 text-right font-medium">Qty</th>
+                    <th className="py-2 px-2 text-right font-medium">Rate</th>
+                    <th className="py-2 px-2 text-right font-medium">GST</th>
+                    <th className="py-2 px-2 text-right font-medium">Amount</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-khata-rule">
+                  {sale.items.map((item, idx) => (
+                    <tr key={`${item.productId}-${idx}`}>
+                      <td className="py-2 px-2 font-mono text-ink-muted">{idx + 1}</td>
+                      <td className="py-2 px-2">
+                        <div className="font-medium">{item.productName}</div>
+                        <div className="text-[11px] font-mono text-ink-muted">{item.sku}</div>
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono">
+                        {item.quantity} {item.unit}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono">{formatINR(item.unitPrice, 2)}</td>
+                      <td className="py-2 px-2 text-right font-mono">
+                        {item.gstRate}% ({formatINR(item.gstAmount, 2)})
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono font-medium">
+                        {formatINR(item.lineTotal, 2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
             <div className="flex flex-wrap justify-between items-end gap-6 pt-3 border-t border-khata-rule-strong">
               <div className="text-xs text-ink-secondary max-w-xs">
@@ -240,7 +242,6 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           </div>
         )}
 
-        {/* Dynamic UPI QR Tab */}
         {tab === 'upi' && upiLink && (
           <div className="flex flex-col items-center py-6 gap-4 bg-white rounded-xl border border-khata-rule">
             <QRCodeSVG value={upiLink} size={210} bgColor="#ffffff" fgColor="#1F1B16" />

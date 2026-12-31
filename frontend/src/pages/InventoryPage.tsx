@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -17,6 +17,7 @@ import {
   GST_SLABS,
   PRODUCT_CATEGORIES,
   UNITS,
+  type PaginationMeta,
   type Product,
   type ReorderCopilotData,
   type StockMovement
@@ -25,7 +26,13 @@ import { api } from '../lib/api';
 import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useDevice } from '../context/DeviceContext';
+import { useStore } from '../context/StoreContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { Modal } from '../components/Modal';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { PaginationBar } from '../components/PaginationBar';
+import { EmptyState } from '../components/EmptyState';
+import { CardListSkeleton, ErrorBanner, TableSkeleton } from '../components/Skeletons';
 import {
   BarcodeScannerModal,
   INDIAN_AUTOFILL_SAMPLES
@@ -48,15 +55,23 @@ const emptyForm = {
 export const InventoryPage: React.FC = () => {
   const { t, language } = useLanguage();
   const { isPhoneUI } = useDevice();
+  const { canManage } = useStore();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const activeTab = searchParams.get('tab') === 'reorder' ? 'reorder' : 'catalog';
   const stockFilter = (searchParams.get('filter') as 'all' | 'low' | 'out') || 'all';
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [category, setCategory] = useState('All');
+  const [page, setPage] = useState(1);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedSupId, setCopiedSupId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, category, stockFilter]);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
@@ -74,28 +89,38 @@ export const InventoryPage: React.FC = () => {
 
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['products-inventory', search, category, stockFilter],
-    queryFn: async () => {
+  const inventoryQueryKey = ['products-inventory', debouncedSearch, category, stockFilter, page] as const;
+
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: inventoryQueryKey,
+    queryFn: async ({ signal }) => {
       const res = await api.get(
-        `/products?search=${encodeURIComponent(search)}&category=${encodeURIComponent(
+        `/products?search=${encodeURIComponent(debouncedSearch)}&category=${encodeURIComponent(
           category
-        )}&stockFilter=${stockFilter}`
+        )}&stockFilter=${stockFilter}&page=${page}&limit=25`,
+        { signal }
       );
       return res.data as {
         products: Product[];
         totalCount: number;
         lowStockCount: number;
         outOfStockCount: number;
+        pagination?: PaginationMeta;
       };
     }
   });
 
-  const { data: reorderData, isLoading: reorderLoading } = useQuery({
+  const {
+    data: reorderData,
+    isLoading: reorderLoading,
+    isError: reorderError,
+    refetch: refetchReorder
+  } = useQuery({
     queryKey: ['reorder-copilot', language],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const res = await api.get<{ success: boolean; data: ReorderCopilotData }>(
-        `/analytics/reorder?lang=${language}`
+        `/analytics/reorder?lang=${language}`,
+        { signal }
       );
       return res.data;
     },
@@ -104,8 +129,8 @@ export const InventoryPage: React.FC = () => {
 
   const { data: movements } = useQuery({
     queryKey: ['product-movements', historyProduct?._id],
-    queryFn: async () => {
-      const res = await api.get(`/products/${historyProduct?._id}/movements`);
+    queryFn: async ({ signal }) => {
+      const res = await api.get(`/products/${historyProduct?._id}/movements`, { signal });
       return res.data as StockMovement[];
     },
     enabled: !!historyProduct
@@ -146,6 +171,7 @@ export const InventoryPage: React.FC = () => {
     onError: (err: any) => setErrorMsg(err.message)
   });
 
+  // Optimistic shelf-count adjustment with automatic rollback on server error
   const adjustMutation = useMutation({
     mutationFn: (vars?: { id: string; type: 'ADJUST_IN' | 'ADJUST_OUT'; quantity: number; note?: string }) => {
       const targetId = vars?.id || adjustProduct!._id;
@@ -154,19 +180,54 @@ export const InventoryPage: React.FC = () => {
         : { type: adjustForm.type, quantity: Number(adjustForm.quantity) || 1, note: adjustForm.note };
       return api.post(`/products/${targetId}/adjust`, body);
     },
+    onMutate: async (vars) => {
+      const targetId = vars?.id || adjustProduct?._id;
+      if (!targetId) return {};
+      const delta =
+        (vars ? vars.type : adjustForm.type) === 'ADJUST_IN'
+          ? vars
+            ? vars.quantity
+            : Number(adjustForm.quantity) || 1
+          : -(vars ? vars.quantity : Number(adjustForm.quantity) || 1);
+
+      await queryClient.cancelQueries({ queryKey: inventoryQueryKey });
+      const previous = queryClient.getQueryData<typeof data>(inventoryQueryKey);
+      if (previous) {
+        queryClient.setQueryData(inventoryQueryKey, {
+          ...previous,
+          products: previous.products.map((p) =>
+            p._id === targetId ? { ...p, stock: Math.max(0, p.stock + delta) } : p
+          )
+        });
+      }
+      return { previous };
+    },
+    onError: (err: any, _vars, ctx: any) => {
+      if (ctx?.previous) {
+        queryClient.setQueryData(inventoryQueryKey, ctx.previous);
+      }
+      setErrorMsg(err.message);
+    },
     onSuccess: () => {
       setErrorMsg(null);
       setAdjustProduct(null);
+    },
+    onSettled: () => {
       invalidateAll();
       queryClient.invalidateQueries({ queryKey: ['product-movements'] });
-    },
-    onError: (err: any) => setErrorMsg(err.message)
+    }
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/products/${id}`),
-    onSuccess: invalidateAll,
-    onError: (err: any) => setErrorMsg(err.message)
+    onSuccess: () => {
+      setDeleteTarget(null);
+      invalidateAll();
+    },
+    onError: (err: any) => {
+      setDeleteTarget(null);
+      setErrorMsg(err.message);
+    }
   });
 
   const openAdd = () => {
@@ -290,20 +351,24 @@ export const InventoryPage: React.FC = () => {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setScannerOpen(true)}
-            disabled={isLookingUp}
-            className="btn-secondary h-9 px-3.5 text-xs"
-          >
-            <ScanBarcode className="w-4 h-4 text-ochre" strokeWidth={1.5} />
-            <span>{isLookingUp ? t('scan.lookingUp') : t('inv.scanToAdd')}</span>
-          </button>
+          {canManage && (
+            <>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                disabled={isLookingUp}
+                className="btn-secondary h-9 px-3.5 text-xs"
+              >
+                <ScanBarcode className="w-4 h-4 text-ochre" strokeWidth={1.5} />
+                <span>{isLookingUp ? t('scan.lookingUp') : t('inv.scanToAdd')}</span>
+              </button>
 
-          <button type="button" onClick={openAdd} className="btn-primary h-9 px-3.5 text-xs">
-            <Plus className="w-4 h-4" strokeWidth={1.75} />
-            <span>{t('inv.addProduct')}</span>
-          </button>
+              <button type="button" onClick={openAdd} className="btn-primary h-9 px-3.5 text-xs">
+                <Plus className="w-4 h-4" strokeWidth={1.75} />
+                <span>{t('inv.addProduct')}</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -323,8 +388,10 @@ export const InventoryPage: React.FC = () => {
            SMART REORDER COPILOT + WHATSAPP SUPPLIER POs + DEAD STOCK
            ============================================================= */
         <div className="space-y-6">
-          {reorderLoading || !reorderData ? (
-            <div className="py-16 text-center text-sm text-ink-muted">{t('common.loading')}</div>
+          {reorderError ? (
+            <ErrorBanner message="Could not compute reorder recommendations" onRetry={() => refetchReorder()} />
+          ) : reorderLoading || !reorderData ? (
+            <CardListSkeleton count={3} />
           ) : (
             <>
               {/* Grouped Supplier Purchase Order Cards */}
@@ -517,91 +584,152 @@ export const InventoryPage: React.FC = () => {
             </div>
           </div>
 
-          {isPhoneUI ? (
+          {isError ? (
+            <ErrorBanner
+              message={(error as Error)?.message || 'Could not load inventory'}
+              onRetry={() => refetch()}
+            />
+          ) : isPhoneUI ? (
             /* PHONE UI: Shelf-Walk Quick Stock Stepper Cards */
             <div className="space-y-3">
-              {products.map((p) => {
-                const isOut = p.stock === 0;
-                const isLow = p.stock > 0 && p.stock <= p.minStock;
-                return (
-                  <div key={p._id} className="khata-card p-4 space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-ink-primary">{p.name}</div>
-                        <div className="text-xs font-mono text-ink-muted mt-0.5">
-                          {formatINR(p.sellingPrice)} / {p.unit} · GST {p.gstRate}%
+              {isLoading ? (
+                <CardListSkeleton count={4} />
+              ) : products.length === 0 ? (
+                <div className="khata-card">
+                  <EmptyState
+                    title="No inventory items found"
+                    description={
+                      debouncedSearch || stockFilter !== 'all'
+                        ? 'Adjust your search or stock filter to see more items.'
+                        : 'Add your first product or scan an Indian 890 barcode to begin.'
+                    }
+                    actionLabel={canManage ? t('inv.addProduct') : undefined}
+                    onAction={canManage ? openAdd : undefined}
+                  />
+                </div>
+              ) : (
+                products.map((p) => {
+                  const isOut = p.stock === 0;
+                  const isLow = p.stock > 0 && p.stock <= p.minStock;
+                  return (
+                    <div key={p._id} className="khata-card p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-ink-primary">{p.name}</div>
+                          <div className="text-xs font-mono text-ink-muted mt-0.5">
+                            {formatINR(p.sellingPrice)} / {p.unit} · GST {p.gstRate}%
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 px-2.5 py-0.5 rounded-md font-mono text-xs ${
+                            isOut
+                              ? 'bg-vermilion-soft text-vermilion'
+                              : isLow
+                                ? 'bg-ochre-soft text-ochre-dark'
+                                : 'bg-forest-soft text-forest'
+                          }`}
+                        >
+                          {p.stock} {p.unit}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-khata-rule">
+                        <div className="flex items-center gap-1.5">
+                          {canManage && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={p.stock <= 0 || adjustMutation.isPending}
+                                onClick={() =>
+                                  adjustMutation.mutate({ id: p._id, type: 'ADJUST_OUT', quantity: 1 })
+                                }
+                                className="btn-secondary h-9 px-3 font-mono text-xs"
+                              >
+                                -1
+                              </button>
+                              <button
+                                type="button"
+                                disabled={adjustMutation.isPending}
+                                onClick={() =>
+                                  adjustMutation.mutate({ id: p._id, type: 'ADJUST_IN', quantity: 1 })
+                                }
+                                className="btn-secondary h-9 px-3 font-mono text-xs"
+                              >
+                                +1
+                              </button>
+                              <button
+                                type="button"
+                                disabled={adjustMutation.isPending}
+                                onClick={() =>
+                                  adjustMutation.mutate({ id: p._id, type: 'ADJUST_IN', quantity: 5 })
+                                }
+                                className="btn-primary h-9 px-3 font-mono text-xs"
+                              >
+                                +5
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setHistoryProduct(p)}
+                            aria-label={t('inv.history')}
+                            className="btn-ghost h-9 px-2"
+                          >
+                            <History className="w-4 h-4" strokeWidth={1.5} />
+                          </button>
+                          {canManage && (
+                            <button
+                              type="button"
+                              onClick={() => openEdit(p)}
+                              aria-label={t('common.edit')}
+                              className="btn-ghost h-9 px-2"
+                            >
+                              <Pencil className="w-4 h-4" strokeWidth={1.5} />
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <span
-                        className={`shrink-0 px-2.5 py-0.5 rounded-md font-mono text-xs ${
-                          isOut
-                            ? 'bg-vermilion-soft text-vermilion'
-                            : isLow
-                              ? 'bg-ochre-soft text-ochre-dark'
-                              : 'bg-forest-soft text-forest'
-                        }`}
-                      >
-                        {p.stock} {p.unit}
-                      </span>
                     </div>
-
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-khata-rule">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={p.stock <= 0 || adjustMutation.isPending}
-                          onClick={() =>
-                            adjustMutation.mutate({ id: p._id, type: 'ADJUST_OUT', quantity: 1 })
-                          }
-                          className="btn-secondary h-9 px-3 font-mono text-xs"
-                        >
-                          -1
-                        </button>
-                        <button
-                          type="button"
-                          disabled={adjustMutation.isPending}
-                          onClick={() =>
-                            adjustMutation.mutate({ id: p._id, type: 'ADJUST_IN', quantity: 1 })
-                          }
-                          className="btn-secondary h-9 px-3 font-mono text-xs"
-                        >
-                          +1
-                        </button>
-                        <button
-                          type="button"
-                          disabled={adjustMutation.isPending}
-                          onClick={() =>
-                            adjustMutation.mutate({ id: p._id, type: 'ADJUST_IN', quantity: 5 })
-                          }
-                          className="btn-primary h-9 px-3 font-mono text-xs"
-                        >
-                          +5
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setHistoryProduct(p)}
-                          className="btn-ghost h-9 px-2"
-                        >
-                          <History className="w-4 h-4" strokeWidth={1.5} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(p)}
-                          className="btn-ghost h-9 px-2"
-                        >
-                          <Pencil className="w-4 h-4" strokeWidth={1.5} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
+              <div className="khata-card overflow-hidden">
+                <PaginationBar pagination={data?.pagination} onPageChange={setPage} />
+              </div>
             </div>
+          ) : isLoading ? (
+            <TableSkeleton rows={6} />
           ) : (
             /* PC UI: High-Density Inventory Ledger Table */
             <div className="khata-card overflow-hidden">
+              {products.length === 0 ? (
+                <EmptyState
+                  title="No products match this view"
+                  description={
+                    debouncedSearch || stockFilter !== 'all' || category !== 'All'
+                      ? 'Clear your search or category filter to view the full shelf catalog.'
+                      : 'Add your first product or scan a barcode to start tracking shelf stock.'
+                  }
+                  actionLabel={
+                    debouncedSearch || stockFilter !== 'all' || category !== 'All'
+                      ? 'Reset filters'
+                      : canManage
+                        ? t('inv.addProduct')
+                        : undefined
+                  }
+                  onAction={() => {
+                    if (debouncedSearch || stockFilter !== 'all' || category !== 'All') {
+                      setSearch('');
+                      setCategory('All');
+                      setSearchParams({});
+                    } else if (canManage) {
+                      openAdd();
+                    }
+                  }}
+                />
+              ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
                   <thead>
@@ -614,61 +742,49 @@ export const InventoryPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-khata-rule">
-                    {isLoading ? (
-                      <tr>
-                        <td colSpan={5} className="py-10 text-center text-ink-muted">
-                          {t('common.loading')}
-                        </td>
-                      </tr>
-                    ) : products.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="py-10 text-center text-ink-muted">
-                          {t('common.empty')}
-                        </td>
-                      </tr>
-                    ) : (
-                      products.map((p) => {
-                        const isOut = p.stock === 0;
-                        const isLow = p.stock > 0 && p.stock <= p.minStock;
-                        return (
-                          <tr key={p._id} className="hover:bg-khata-raised/35 transition-colors">
-                            <td className="py-3.5 px-5">
-                              <div className="font-medium text-ink-primary">{p.name}</div>
-                              <div className="text-xs text-ink-muted font-mono mt-0.5">
-                                {p.sku}
-                                {p.barcode ? ` · ${p.barcode}` : ''} · {p.category}
-                              </div>
-                            </td>
-                            <td className="py-3.5 px-4 num text-xs">
-                              <span className="text-ink-muted">{formatINR(p.costPrice)}</span>
-                              <span className="mx-1.5 text-ink-muted">/</span>
-                              <span className="text-sm font-medium text-ink-primary">
-                                {formatINR(p.sellingPrice)}
-                              </span>
-                              <span className="mx-1.5 text-ink-muted">/</span>
-                              <span className="text-ink-secondary">{formatINR(p.mrp)}</span>
-                            </td>
-                            <td className="py-3.5 px-4 text-right font-mono text-xs text-ink-secondary">
-                              {p.gstRate}%
-                            </td>
-                            <td className="py-3.5 px-4 text-right">
-                              <span
-                                className={`inline-flex px-2.5 py-0.5 rounded-md font-mono text-xs ${
-                                  isOut
-                                    ? 'bg-vermilion-soft text-vermilion'
-                                    : isLow
-                                      ? 'bg-ochre-soft text-ochre-dark'
-                                      : 'bg-forest-soft text-forest'
-                                }`}
-                              >
-                                {p.stock} {p.unit}
-                              </span>
-                              <div className="text-[11px] font-mono text-ink-muted mt-0.5">
-                                Min {p.minStock}
-                              </div>
-                            </td>
-                            <td className="py-3.5 px-5 text-right">
-                              <div className="inline-flex items-center gap-1">
+                    {products.map((p) => {
+                      const isOut = p.stock === 0;
+                      const isLow = p.stock > 0 && p.stock <= p.minStock;
+                      return (
+                        <tr key={p._id} className="hover:bg-khata-raised/35 transition-colors">
+                          <td className="py-3.5 px-5">
+                            <div className="font-medium text-ink-primary">{p.name}</div>
+                            <div className="text-xs text-ink-muted font-mono mt-0.5">
+                              {p.sku}
+                              {p.barcode ? ` · ${p.barcode}` : ''} · {p.category}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 num text-xs">
+                            <span className="text-ink-muted">{formatINR(p.costPrice)}</span>
+                            <span className="mx-1.5 text-ink-muted">/</span>
+                            <span className="text-sm font-medium text-ink-primary">
+                              {formatINR(p.sellingPrice)}
+                            </span>
+                            <span className="mx-1.5 text-ink-muted">/</span>
+                            <span className="text-ink-secondary">{formatINR(p.mrp)}</span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono text-xs text-ink-secondary">
+                            {p.gstRate}%
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <span
+                              className={`inline-flex px-2.5 py-0.5 rounded-md font-mono text-xs ${
+                                isOut
+                                  ? 'bg-vermilion-soft text-vermilion'
+                                  : isLow
+                                    ? 'bg-ochre-soft text-ochre-dark'
+                                    : 'bg-forest-soft text-forest'
+                              }`}
+                            >
+                              {p.stock} {p.unit}
+                            </span>
+                            <div className="text-[11px] font-mono text-ink-muted mt-0.5">
+                              Min {p.minStock}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-5 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              {canManage && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -680,43 +796,45 @@ export const InventoryPage: React.FC = () => {
                                   <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={1.5} />
                                   <span>{t('inv.adjust')}</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setHistoryProduct(p)}
-                                  className="btn-ghost h-8 px-2"
-                                  title={t('inv.history')}
-                                >
-                                  <History className="w-4 h-4" strokeWidth={1.5} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openEdit(p)}
-                                  className="btn-ghost h-8 px-2"
-                                  title={t('common.edit')}
-                                >
-                                  <Pencil className="w-4 h-4" strokeWidth={1.5} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (window.confirm(`Remove ${p.name} from catalog?`)) {
-                                      deleteMutation.mutate(p._id);
-                                    }
-                                  }}
-                                  className="btn-ghost h-8 px-2 text-ink-muted hover:text-vermilion"
-                                  title={t('common.delete')}
-                                >
-                                  <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setHistoryProduct(p)}
+                                className="btn-ghost h-8 px-2"
+                                title={t('inv.history')}
+                              >
+                                <History className="w-4 h-4" strokeWidth={1.5} />
+                              </button>
+                              {canManage && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEdit(p)}
+                                    className="btn-ghost h-8 px-2"
+                                    title={t('common.edit')}
+                                  >
+                                    <Pencil className="w-4 h-4" strokeWidth={1.5} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTarget(p)}
+                                    className="btn-ghost h-8 px-2 text-ink-muted hover:text-vermilion"
+                                    title={t('common.delete')}
+                                  >
+                                    <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
+              )}
+              <PaginationBar pagination={data?.pagination} onPageChange={setPage} />
             </div>
           )}
         </>
@@ -989,6 +1107,21 @@ export const InventoryPage: React.FC = () => {
           )}
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={!!deleteTarget}
+        title="Remove product from catalog"
+        description={
+          deleteTarget
+            ? `Archive "${deleteTarget.name}" (${deleteTarget.sku}) from active shelf catalog? Past invoices remain preserved.`
+            : ''
+        }
+        confirmLabel={t('common.delete')}
+        destructive
+        isLoading={deleteMutation.isPending}
+        onConfirm={() => deleteTarget && deleteMutation.mutate(deleteTarget._id)}
+        onCancel={() => setDeleteTarget(null)}
+      />
 
       <BarcodeScannerModal
         open={scannerOpen}

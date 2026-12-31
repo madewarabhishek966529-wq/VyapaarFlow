@@ -6,6 +6,8 @@ import { api } from '../lib/api';
 import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useDevice } from '../context/DeviceContext';
+import { useStore } from '../context/StoreContext';
+import { CardListSkeleton, ErrorBanner } from '../components/Skeletons';
 
 const NOTE_ROWS: { key: keyof Omit<GallaDenominations, 'coins'>; label: string; value: number }[] = [
   { key: 'n500', label: '₹500', value: 500 },
@@ -29,17 +31,27 @@ const emptyDenoms: GallaDenominations = {
 export const GallaPage: React.FC = () => {
   const { t } = useLanguage();
   const { isPhoneUI } = useDevice();
+  const { canManage } = useStore();
   const queryClient = useQueryClient();
 
   const [openingCash, setOpeningCash] = useState<number>(2000);
   const [denoms, setDenoms] = useState<GallaDenominations>(emptyDenoms);
   const [note, setNote] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const { data: galla, isLoading } = useQuery({
+  const {
+    data: galla,
+    isLoading,
+    isError,
+    error,
+    refetch
+  } = useQuery({
     queryKey: ['galla-today'],
-    queryFn: async () => {
-      const res = await api.get<{ success: boolean; data: GallaTodaySummary }>('/galla/today');
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{ success: boolean; data: GallaTodaySummary }>('/galla/today', {
+        signal
+      });
       return res.data;
     }
   });
@@ -58,12 +70,14 @@ export const GallaPage: React.FC = () => {
         note
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       setSavedNotice('Day-close galla tally recorded');
       setDenoms(emptyDenoms);
       setNote('');
       queryClient.invalidateQueries({ queryKey: ['galla-today'] });
       setTimeout(() => setSavedNotice(null), 3500);
-    }
+    },
+    onError: (err: any) => setErrorMsg(err.message || 'Could not save day-close tally')
   });
 
   const countedCash =
@@ -82,8 +96,17 @@ export const GallaPage: React.FC = () => {
     setDenoms((prev) => ({ ...prev, [key]: Math.max(0, prev[key] + delta) }));
   };
 
-  if (isLoading || !galla) {
-    return <div className="py-16 text-center text-sm text-ink-muted">{t('common.loading')}</div>;
+  if (isLoading) {
+    return <CardListSkeleton count={3} />;
+  }
+
+  if (isError || !galla) {
+    return (
+      <ErrorBanner
+        message={(error as Error)?.message || 'Could not load today cash tally'}
+        onRetry={() => refetch()}
+      />
+    );
   }
 
   return (
@@ -94,6 +117,8 @@ export const GallaPage: React.FC = () => {
         </h1>
         <p className="text-sm text-ink-secondary mt-1">{t('galla.subtitle')}</p>
       </div>
+
+      {errorMsg && <ErrorBanner message={errorMsg} />}
 
       {savedNotice && (
         <div className="px-4 py-3 rounded-xl bg-forest-soft border border-forest/20 text-forest text-sm">
@@ -184,8 +209,8 @@ export const GallaPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: Indian Note & Coin Counter */}
-        <div className={`khata-card p-5 space-y-4 ${isPhoneUI ? '' : 'lg:col-span-7'}`}>
+        {/* Right: Indian Note & Coin Counter (360px-safe compact note rows) */}
+        <div className={`khata-card p-4 sm:p-5 space-y-4 ${isPhoneUI ? '' : 'lg:col-span-7'}`}>
           <div className="flex items-center justify-between pb-3 border-b border-khata-rule">
             <h2 className="text-base font-medium text-ink-primary">{t('galla.counted')}</h2>
             <button
@@ -199,21 +224,23 @@ export const GallaPage: React.FC = () => {
 
           <div className="divide-y divide-khata-rule">
             {NOTE_ROWS.map((row) => (
-              <div key={row.key} className="py-2.5 flex items-center justify-between gap-3">
-                <span className="w-16 font-mono text-sm font-medium text-ink-primary">
+              <div key={row.key} className="py-2.5 flex items-center justify-between gap-2 sm:gap-3">
+                <span className="w-11 sm:w-16 shrink-0 font-mono text-xs sm:text-sm font-medium text-ink-primary">
                   {row.label}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                   <button
                     type="button"
+                    aria-label={`Decrease ${row.label} count`}
                     onClick={() => stepDenom(row.key, -1)}
-                    className="w-9 h-9 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
+                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
                   >
-                    <Minus className="w-4 h-4" strokeWidth={1.5} />
+                    <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={1.5} />
                   </button>
                   <input
                     type="number"
                     min={0}
+                    aria-label={`${row.label} count`}
                     value={denoms[row.key]}
                     onChange={(e) =>
                       setDenoms((prev) => ({
@@ -221,24 +248,27 @@ export const GallaPage: React.FC = () => {
                         [row.key]: Math.max(0, parseInt(e.target.value, 10) || 0)
                       }))
                     }
-                    className="khata-input w-20 h-9 text-center font-mono"
+                    className="khata-input w-14 sm:w-20 h-8 sm:h-9 px-1.5 text-center font-mono text-xs sm:text-sm"
                   />
                   <button
                     type="button"
+                    aria-label={`Increase ${row.label} count`}
                     onClick={() => stepDenom(row.key, 1)}
-                    className="w-9 h-9 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
+                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
                   >
-                    <Plus className="w-4 h-4" strokeWidth={1.5} />
+                    <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={1.5} />
                   </button>
                 </div>
-                <span className="w-24 text-right num text-sm text-ink-secondary">
+                <span className="flex-1 min-w-0 sm:flex-none sm:w-24 text-right num text-xs sm:text-sm text-ink-secondary truncate">
                   {formatINR(denoms[row.key] * row.value)}
                 </span>
               </div>
             ))}
 
-            <div className="py-2.5 flex items-center justify-between gap-3">
-              <span className="w-16 text-sm font-medium text-ink-primary">Coins</span>
+            <div className="py-2.5 flex items-center justify-between gap-2 sm:gap-3">
+              <span className="w-11 sm:w-16 shrink-0 text-xs sm:text-sm font-medium text-ink-primary">
+                Coins
+              </span>
               <input
                 type="number"
                 min={0}
@@ -246,10 +276,10 @@ export const GallaPage: React.FC = () => {
                 onChange={(e) =>
                   setDenoms((prev) => ({ ...prev, coins: Math.max(0, Number(e.target.value) || 0) }))
                 }
-                className="khata-input w-28 h-9 text-right font-mono"
+                className="khata-input w-24 sm:w-28 h-8 sm:h-9 text-right font-mono text-xs sm:text-sm"
                 placeholder="₹ coins"
               />
-              <span className="w-24 text-right num text-sm text-ink-secondary">
+              <span className="flex-1 min-w-0 sm:flex-none sm:w-24 text-right num text-xs sm:text-sm text-ink-secondary truncate">
                 {formatINR(denoms.coins)}
               </span>
             </div>
@@ -265,13 +295,19 @@ export const GallaPage: React.FC = () => {
             />
             <button
               type="button"
-              disabled={closeMutation.isPending}
+              disabled={!canManage || closeMutation.isPending}
+              title={!canManage ? 'Owner or manager role required to lock day close' : undefined}
               onClick={() => closeMutation.mutate()}
               className="btn-primary h-10 px-5 shrink-0"
             >
               {t('galla.saveClose')}
             </button>
           </div>
+          {!canManage && (
+            <p className="text-xs text-ink-muted">
+              Only the shop owner or manager can lock the nightly galla closing entry.
+            </p>
+          )}
         </div>
       </div>
 

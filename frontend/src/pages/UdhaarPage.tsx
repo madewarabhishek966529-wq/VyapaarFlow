@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -14,12 +14,22 @@ import {
   Check,
   SkipForward
 } from 'lucide-react';
-import type { AppLanguage, Customer, UdhaarEntry, UdhaarQueueItem } from '@vyapaarflow/shared';
+import type {
+  AppLanguage,
+  Customer,
+  PaginationMeta,
+  UdhaarEntry,
+  UdhaarQueueItem
+} from '@vyapaarflow/shared';
 import { api } from '../lib/api';
 import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useDevice } from '../context/DeviceContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { Modal } from '../components/Modal';
+import { PaginationBar } from '../components/PaginationBar';
+import { EmptyState } from '../components/EmptyState';
+import { CardListSkeleton, ErrorBanner, TableSkeleton } from '../components/Skeletons';
 
 export const UdhaarPage: React.FC = () => {
   const { t, language } = useLanguage();
@@ -31,8 +41,14 @@ export const UdhaarPage: React.FC = () => {
   const [queueIndex, setQueueIndex] = useState(0);
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [onlyPending, setOnlyPending] = useState(false);
+  const [page, setPage] = useState(1);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, onlyPending]);
 
   const [custModalOpen, setCustModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
@@ -85,15 +101,29 @@ export const UdhaarPage: React.FC = () => {
     }
   });
 
-  const { data: customers, isLoading } = useQuery({
-    queryKey: ['customers', search, onlyPending],
-    queryFn: async () => {
-      const res = await api.get(
-        `/customers?search=${encodeURIComponent(search)}&onlyWithUdhaar=${onlyPending}`
+  const {
+    data: customersRes,
+    isLoading,
+    isError,
+    error,
+    refetch
+  } = useQuery({
+    queryKey: ['customers', debouncedSearch, onlyPending, page],
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{
+        success: boolean;
+        data: Customer[];
+        pagination?: PaginationMeta;
+      }>(
+        `/customers?search=${encodeURIComponent(
+          debouncedSearch
+        )}&onlyWithUdhaar=${onlyPending}&page=${page}&limit=25`,
+        { signal }
       );
-      return res.data as Customer[];
+      return res;
     }
   });
+  const customers = customersRes?.data;
 
   const { data: ledgerData } = useQuery({
     queryKey: ['customer-ledger', ledgerCustomer?._id],
@@ -273,23 +303,23 @@ export const UdhaarPage: React.FC = () => {
         </div>
       )}
 
-      {/* 3 Compact Summary Cards */}
-      <div className={`grid gap-3 ${isPhoneUI ? 'grid-cols-3' : 'grid-cols-1 sm:grid-cols-3'}`}>
-        <div className="khata-card p-4 sm:p-5">
-          <div className="text-[11px] sm:text-xs text-ink-secondary">{t('udhaar.totalReceivable')}</div>
-          <div className={`mt-1.5 font-medium num text-vermilion ${isPhoneUI ? 'text-lg' : 'text-[28px] leading-none'}`}>
+      {/* 3 Compact Summary Cards (2-row responsive grid on small 360px phones) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        <div className="khata-card p-4 sm:p-5 col-span-2 sm:col-span-1">
+          <div className="text-xs text-ink-secondary">{t('udhaar.totalReceivable')}</div>
+          <div className={`mt-1.5 font-medium num text-vermilion ${isPhoneUI ? 'text-2xl' : 'text-[28px] leading-none'}`}>
             {formatINR(summary?.totalReceivable)}
           </div>
         </div>
-        <div className="khata-card p-4 sm:p-5">
-          <div className="text-[11px] sm:text-xs text-ink-secondary">{t('udhaar.pendingCustomers')}</div>
-          <div className={`mt-1.5 font-medium num text-ink-primary ${isPhoneUI ? 'text-lg' : 'text-[28px] leading-none'}`}>
+        <div className="khata-card p-4 sm:p-5 min-w-0">
+          <div className="text-xs text-ink-secondary truncate">{t('udhaar.pendingCustomers')}</div>
+          <div className={`mt-1.5 font-medium num text-ink-primary ${isPhoneUI ? 'text-xl' : 'text-[28px] leading-none'}`}>
             {summary?.pendingCustomersCount ?? 0}
           </div>
         </div>
-        <div className="khata-card p-4 sm:p-5">
-          <div className="text-[11px] sm:text-xs text-ink-secondary">{t('udhaar.collected30d')}</div>
-          <div className={`mt-1.5 font-medium num text-forest ${isPhoneUI ? 'text-lg' : 'text-[28px] leading-none'}`}>
+        <div className="khata-card p-4 sm:p-5 min-w-0">
+          <div className="text-xs text-ink-secondary truncate">{t('udhaar.collected30d')}</div>
+          <div className={`mt-1.5 font-medium num text-forest truncate ${isPhoneUI ? 'text-xl' : 'text-[28px] leading-none'}`}>
             {formatINR(summary?.totalCollected30d)}
           </div>
         </div>
@@ -442,7 +472,38 @@ export const UdhaarPage: React.FC = () => {
             </label>
           </div>
 
-          {isPhoneUI ? (
+          {isError ? (
+            <ErrorBanner
+              message={(error as Error)?.message || 'Could not load customer khata'}
+              onRetry={() => refetch()}
+            />
+          ) : isLoading ? (
+            isPhoneUI ? <CardListSkeleton count={4} /> : <TableSkeleton rows={6} />
+          ) : (customers || []).length === 0 ? (
+            <div className="khata-card">
+              <EmptyState
+                title="No customers found"
+                description={
+                  debouncedSearch || onlyPending
+                    ? 'Try clearing your search or turning off the pending filter.'
+                    : 'Add regular shop customers to track Udhaar balances and WhatsApp reminders.'
+                }
+                actionLabel={
+                  debouncedSearch || onlyPending ? 'Reset filter' : t('udhaar.addCustomer')
+                }
+                onAction={() => {
+                  if (debouncedSearch || onlyPending) {
+                    setSearch('');
+                    setOnlyPending(false);
+                  } else {
+                    setEditingCustomer(null);
+                    setCustForm({ name: '', mobile: '', address: '', creditLimit: 10000, notes: '' });
+                    setCustModalOpen(true);
+                  }
+                }}
+              />
+            </div>
+          ) : isPhoneUI ? (
             /* PHONE UI: Thumb-Friendly Customer Khata Action Cards */
             <div className="space-y-3">
               {(customers || []).map((c) => {
@@ -533,6 +594,9 @@ export const UdhaarPage: React.FC = () => {
                   </div>
                 );
               })}
+              <div className="khata-card overflow-hidden">
+                <PaginationBar pagination={customersRes?.pagination} onPageChange={setPage} />
+              </div>
             </div>
           ) : (
             /* PC UI: Ledger Table with Risk Badges */
@@ -549,126 +613,113 @@ export const UdhaarPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-khata-rule">
-                    {isLoading ? (
-                      <tr>
-                        <td colSpan={5} className="py-10 text-center text-ink-muted">
-                          {t('common.loading')}
-                        </td>
-                      </tr>
-                    ) : (customers || []).length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="py-10 text-center text-ink-muted">
-                          {t('common.empty')}
-                        </td>
-                      </tr>
-                    ) : (
-                      (customers || []).map((c) => {
-                        const risk = riskByCustomerId.get(c._id);
-                        return (
-                          <tr key={c._id} className="hover:bg-khata-raised/35 transition-colors">
-                            <td className="py-3.5 px-5">
-                              <div className="font-medium text-ink-primary">{c.name}</div>
-                              <div className="text-xs text-ink-muted font-mono mt-0.5">
-                                {c.mobile}
-                                {c.address ? ` · ${c.address}` : ''}
-                              </div>
-                            </td>
-                            <td className="py-3.5 px-4">
-                              {c.udhaarBalance > 0 ? (
-                                renderRiskBadge(risk)
-                              ) : (
-                                <span className="inline-flex px-2 py-0.5 rounded bg-forest-soft text-forest text-xs">
-                                  {t('udhaar.settled')}
-                                </span>
+                    {(customers || []).map((c) => {
+                      const risk = riskByCustomerId.get(c._id);
+                      return (
+                        <tr key={c._id} className="hover:bg-khata-raised/35 transition-colors">
+                          <td className="py-3.5 px-5">
+                            <div className="font-medium text-ink-primary">{c.name}</div>
+                            <div className="text-xs text-ink-muted font-mono mt-0.5">
+                              {c.mobile}
+                              {c.address ? ` · ${c.address}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            {c.udhaarBalance > 0 ? (
+                              renderRiskBadge(risk)
+                            ) : (
+                              <span className="inline-flex px-2 py-0.5 rounded bg-forest-soft text-forest text-xs">
+                                {t('udhaar.settled')}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-right num text-ink-secondary">
+                            {formatINR(c.totalPurchased)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            {c.udhaarBalance > 0 ? (
+                              <span className="inline-flex px-2.5 py-0.5 rounded-md bg-vermilion-soft text-vermilion num font-medium">
+                                {formatINR(c.udhaarBalance)}
+                              </span>
+                            ) : (
+                              <span className="num text-ink-muted">₹0</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-5 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {c.udhaarBalance > 0 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPayCustomer(c);
+                                      setPayForm({
+                                        amount: String(c.udhaarBalance),
+                                        paymentMode: 'UPI',
+                                        note: ''
+                                      });
+                                    }}
+                                    className="btn-primary h-8 px-2.5 text-xs"
+                                  >
+                                    <IndianRupee className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                    <span>{t('udhaar.receivePayment')}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => loadReminder(c, language)}
+                                    className="btn-secondary h-8 px-2.5 text-xs text-forest border-forest/25"
+                                  >
+                                    <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                    <span>{t('udhaar.whatsapp')}</span>
+                                  </button>
+                                </>
                               )}
-                            </td>
-                            <td className="py-3.5 px-4 text-right num text-ink-secondary">
-                              {formatINR(c.totalPurchased)}
-                            </td>
-                            <td className="py-3.5 px-4 text-right">
-                              {c.udhaarBalance > 0 ? (
-                                <span className="inline-flex px-2.5 py-0.5 rounded-md bg-vermilion-soft text-vermilion num font-medium">
-                                  {formatINR(c.udhaarBalance)}
-                                </span>
-                              ) : (
-                                <span className="num text-ink-muted">₹0</span>
-                              )}
-                            </td>
-                            <td className="py-3.5 px-5 text-right">
-                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                                {c.udhaarBalance > 0 && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setPayCustomer(c);
-                                        setPayForm({
-                                          amount: String(c.udhaarBalance),
-                                          paymentMode: 'UPI',
-                                          note: ''
-                                        });
-                                      }}
-                                      className="btn-primary h-8 px-2.5 text-xs"
-                                    >
-                                      <IndianRupee className="w-3.5 h-3.5" strokeWidth={1.5} />
-                                      <span>{t('udhaar.receivePayment')}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => loadReminder(c, language)}
-                                      className="btn-secondary h-8 px-2.5 text-xs text-forest border-forest/25"
-                                    >
-                                      <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
-                                      <span>{t('udhaar.whatsapp')}</span>
-                                    </button>
-                                  </>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setCreditCustomer(c);
-                                    setCreditForm({ amount: '', note: '' });
-                                  }}
-                                  className="btn-secondary h-8 px-2.5 text-xs"
-                                >
-                                  <PlusCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
-                                  <span>{t('udhaar.addCredit')}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setLedgerCustomer(c)}
-                                  className="btn-ghost h-8 px-2.5 text-xs"
-                                >
-                                  <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
-                                  <span>{t('udhaar.viewLedger')}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingCustomer(c);
-                                    setCustForm({
-                                      name: c.name,
-                                      mobile: c.mobile,
-                                      address: c.address || '',
-                                      creditLimit: c.creditLimit,
-                                      notes: c.notes || ''
-                                    });
-                                    setCustModalOpen(true);
-                                  }}
-                                  className="btn-ghost h-8 px-2"
-                                  title={t('common.edit')}
-                                >
-                                  <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCreditCustomer(c);
+                                  setCreditForm({ amount: '', note: '' });
+                                }}
+                                className="btn-secondary h-8 px-2.5 text-xs"
+                              >
+                                <PlusCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                <span>{t('udhaar.addCredit')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setLedgerCustomer(c)}
+                                className="btn-ghost h-8 px-2.5 text-xs"
+                              >
+                                <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                <span>{t('udhaar.viewLedger')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCustomer(c);
+                                  setCustForm({
+                                    name: c.name,
+                                    mobile: c.mobile,
+                                    address: c.address || '',
+                                    creditLimit: c.creditLimit,
+                                    notes: c.notes || ''
+                                  });
+                                  setCustModalOpen(true);
+                                }}
+                                className="btn-ghost h-8 px-2"
+                                title={t('common.edit')}
+                              >
+                                <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
+              <PaginationBar pagination={customersRes?.pagination} onPageChange={setPage} />
             </div>
           )}
         </>

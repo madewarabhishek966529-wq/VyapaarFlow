@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -9,12 +9,17 @@ import {
   Pencil,
   Trash2
 } from 'lucide-react';
-import type { Product, Supplier, SupplierTransaction } from '@vyapaarflow/shared';
+import type { PaginationMeta, Product, Supplier, SupplierTransaction } from '@vyapaarflow/shared';
 import { api } from '../lib/api';
 import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useDevice } from '../context/DeviceContext';
+import { useStore } from '../context/StoreContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { Modal } from '../components/Modal';
+import { PaginationBar } from '../components/PaginationBar';
+import { EmptyState } from '../components/EmptyState';
+import { CardListSkeleton, ErrorBanner, TableSkeleton } from '../components/Skeletons';
 
 interface PurchaseLine {
   productId: string;
@@ -25,10 +30,17 @@ interface PurchaseLine {
 export const SuppliersPage: React.FC = () => {
   const { t } = useLanguage();
   const { isPhoneUI } = useDevice();
+  const { canManage } = useStore();
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const [page, setPage] = useState(1);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch]);
 
   const [supModalOpen, setSupModalOpen] = useState(false);
   const [editingSup, setEditingSup] = useState<Supplier | null>(null);
@@ -56,30 +68,40 @@ export const SuppliersPage: React.FC = () => {
 
   const [ledgerSupplier, setLedgerSupplier] = useState<Supplier | null>(null);
 
-  const { data: supData, isLoading } = useQuery({
-    queryKey: ['suppliers', search],
-    queryFn: async () => {
-      const res = await api.get(`/suppliers?search=${encodeURIComponent(search)}`);
+  const {
+    data: supData,
+    isLoading,
+    isError,
+    error,
+    refetch
+  } = useQuery({
+    queryKey: ['suppliers', debouncedSearch, page],
+    queryFn: async ({ signal }) => {
+      const res = await api.get(
+        `/suppliers?search=${encodeURIComponent(debouncedSearch)}&page=${page}&limit=25`,
+        { signal }
+      );
       return res.data as {
         suppliers: Supplier[];
         totalPayable: number;
         totalPurchased: number;
+        pagination?: PaginationMeta;
       };
     }
   });
 
   const { data: products } = useQuery({
     queryKey: ['products-catalog'],
-    queryFn: async () => {
-      const res = await api.get('/products');
+    queryFn: async ({ signal }) => {
+      const res = await api.get('/products?limit=200', { signal });
       return res.data.products as Product[];
     }
   });
 
   const { data: txData } = useQuery({
     queryKey: ['supplier-transactions', ledgerSupplier?._id],
-    queryFn: async () => {
-      const res = await api.get(`/suppliers/${ledgerSupplier?._id}/transactions`);
+    queryFn: async ({ signal }) => {
+      const res = await api.get(`/suppliers/${ledgerSupplier?._id}/transactions`, { signal });
       return res.data as { supplier: Supplier; transactions: SupplierTransaction[] };
     },
     enabled: !!ledgerSupplier
@@ -175,32 +197,30 @@ export const SuppliersPage: React.FC = () => {
           </h1>
           <p className="text-sm text-ink-secondary mt-1">{t('sup.subtitle')}</p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setEditingSup(null);
-            setSupForm({ name: '', contactPerson: '', mobile: '', gstin: '', address: '' });
-            setSupModalOpen(true);
-          }}
-          className="btn-primary"
-        >
-          <Plus className="w-4 h-4" strokeWidth={1.75} />
-          <span>{t('sup.addSupplier')}</span>
-        </button>
+        {canManage && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingSup(null);
+              setSupForm({ name: '', contactPerson: '', mobile: '', gstin: '', address: '' });
+              setSupModalOpen(true);
+            }}
+            className="btn-primary"
+          >
+            <Plus className="w-4 h-4" strokeWidth={1.75} />
+            <span>{t('sup.addSupplier')}</span>
+          </button>
+        )}
       </div>
 
-      {errorMsg && (
-        <div className="px-4 py-3 rounded-xl bg-vermilion-soft border border-vermilion/20 text-vermilion text-sm">
-          {errorMsg}
-        </div>
-      )}
+      {errorMsg && <ErrorBanner message={errorMsg} />}
 
       {/* 3 Compact Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="khata-card p-5">
           <div className="text-xs text-ink-secondary">{t('sup.totalSuppliers')}</div>
           <div className="mt-2 text-[28px] leading-none font-medium num text-ink-primary">
-            {suppliers.length}
+            {supData?.pagination?.total ?? suppliers.length}
           </div>
         </div>
         <div className="khata-card p-5">
@@ -235,7 +255,37 @@ export const SuppliersPage: React.FC = () => {
       </div>
 
       {/* Suppliers Directory (Phone Action Cards vs PC Table) */}
-      {isPhoneUI ? (
+      {isError ? (
+        <ErrorBanner
+          message={(error as Error)?.message || 'Could not load suppliers'}
+          onRetry={() => refetch()}
+        />
+      ) : isLoading ? (
+        isPhoneUI ? <CardListSkeleton count={4} /> : <TableSkeleton rows={5} />
+      ) : suppliers.length === 0 ? (
+        <div className="khata-card">
+          <EmptyState
+            title="No suppliers found"
+            description={
+              debouncedSearch
+                ? 'Try another distributor name, contact person, or phone number.'
+                : 'Add your wholesalers to record stock-in bills and track payable balances.'
+            }
+            actionLabel={
+              debouncedSearch ? 'Clear search' : canManage ? t('sup.addSupplier') : undefined
+            }
+            onAction={() => {
+              if (debouncedSearch) {
+                setSearch('');
+              } else if (canManage) {
+                setEditingSup(null);
+                setSupForm({ name: '', contactPerson: '', mobile: '', gstin: '', address: '' });
+                setSupModalOpen(true);
+              }
+            }}
+          />
+        </div>
+      ) : isPhoneUI ? (
         <div className="space-y-3">
           {suppliers.map((sup) => (
             <div key={sup._id} className="khata-card p-4 space-y-3">
@@ -260,15 +310,17 @@ export const SuppliersPage: React.FC = () => {
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2 pt-2 border-t border-khata-rule">
-                <button
-                  type="button"
-                  onClick={() => openPurchaseModal(sup)}
-                  className="btn-secondary h-10 text-xs"
-                >
-                  <PackagePlus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{t('sup.recordPurchase')}</span>
-                </button>
-                {sup.payableBalance > 0 ? (
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={() => openPurchaseModal(sup)}
+                    className="btn-secondary h-10 text-xs"
+                  >
+                    <PackagePlus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>{t('sup.recordPurchase')}</span>
+                  </button>
+                )}
+                {canManage && sup.payableBalance > 0 ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -288,7 +340,7 @@ export const SuppliersPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setLedgerSupplier(sup)}
-                    className="btn-secondary h-10 text-xs"
+                    className={`btn-secondary h-10 text-xs ${!canManage ? 'col-span-2' : ''}`}
                   >
                     <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
                     <span>{t('sup.viewHistory')}</span>
@@ -297,6 +349,9 @@ export const SuppliersPage: React.FC = () => {
               </div>
             </div>
           ))}
+          <div className="khata-card overflow-hidden">
+            <PaginationBar pagination={supData?.pagination} onPageChange={setPage} />
+          </div>
         </div>
       ) : (
       <div className="khata-card overflow-hidden">
@@ -311,45 +366,33 @@ export const SuppliersPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-khata-rule">
-              {isLoading ? (
-                <tr>
-                  <td colSpan={4} className="py-10 text-center text-ink-muted">
-                    {t('common.loading')}
+              {suppliers.map((sup) => (
+                <tr key={sup._id} className="hover:bg-khata-raised/35 transition-colors">
+                  <td className="py-3.5 px-5">
+                    <div className="font-medium text-ink-primary">{sup.name}</div>
+                    <div className="text-xs text-ink-muted font-mono mt-0.5">
+                      {sup.contactPerson ? `${sup.contactPerson} · ` : ''}
+                      {sup.mobile}
+                      {sup.gstin ? ` · ${sup.gstin}` : ''}
+                    </div>
                   </td>
-                </tr>
-              ) : suppliers.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="py-10 text-center text-ink-muted">
-                    {t('common.empty')}
+                  <td className="py-3.5 px-4 text-right num text-ink-secondary">
+                    {formatINR(sup.totalPurchased)}
                   </td>
-                </tr>
-              ) : (
-                suppliers.map((sup) => (
-                  <tr key={sup._id} className="hover:bg-khata-raised/35 transition-colors">
-                    <td className="py-3.5 px-5">
-                      <div className="font-medium text-ink-primary">{sup.name}</div>
-                      <div className="text-xs text-ink-muted font-mono mt-0.5">
-                        {sup.contactPerson ? `${sup.contactPerson} · ` : ''}
-                        {sup.mobile}
-                        {sup.gstin ? ` · ${sup.gstin}` : ''}
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 text-right num text-ink-secondary">
-                      {formatINR(sup.totalPurchased)}
-                    </td>
-                    <td className="py-3.5 px-4 text-right">
-                      {sup.payableBalance > 0 ? (
-                        <span className="inline-flex px-2.5 py-0.5 rounded-md bg-ochre-soft text-ochre-dark num font-medium">
-                          {formatINR(sup.payableBalance)}
-                        </span>
-                      ) : (
-                        <span className="inline-flex px-2.5 py-0.5 rounded-md bg-forest-soft text-forest text-xs">
-                          {t('sup.clear')}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-5 text-right">
-                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                  <td className="py-3.5 px-4 text-right">
+                    {sup.payableBalance > 0 ? (
+                      <span className="inline-flex px-2.5 py-0.5 rounded-md bg-ochre-soft text-ochre-dark num font-medium">
+                        {formatINR(sup.payableBalance)}
+                      </span>
+                    ) : (
+                      <span className="inline-flex px-2.5 py-0.5 rounded-md bg-forest-soft text-forest text-xs">
+                        {t('sup.clear')}
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-3.5 px-5 text-right">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                      {canManage && (
                         <button
                           type="button"
                           onClick={() => openPurchaseModal(sup)}
@@ -358,31 +401,33 @@ export const SuppliersPage: React.FC = () => {
                           <PackagePlus className="w-3.5 h-3.5" strokeWidth={1.5} />
                           <span>{t('sup.recordPurchase')}</span>
                         </button>
-                        {sup.payableBalance > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPaySupplier(sup);
-                              setPayForm({
-                                amount: String(sup.payableBalance),
-                                paymentMode: 'UPI',
-                                note: ''
-                              });
-                            }}
-                            className="btn-primary h-8 px-2.5 text-xs"
-                          >
-                            <IndianRupee className="w-3.5 h-3.5" strokeWidth={1.5} />
-                            <span>{t('sup.paySupplier')}</span>
-                          </button>
-                        )}
+                      )}
+                      {canManage && sup.payableBalance > 0 && (
                         <button
                           type="button"
-                          onClick={() => setLedgerSupplier(sup)}
-                          className="btn-ghost h-8 px-2.5 text-xs"
+                          onClick={() => {
+                            setPaySupplier(sup);
+                            setPayForm({
+                              amount: String(sup.payableBalance),
+                              paymentMode: 'UPI',
+                              note: ''
+                            });
+                          }}
+                          className="btn-primary h-8 px-2.5 text-xs"
                         >
-                          <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
-                          <span>{t('sup.viewHistory')}</span>
+                          <IndianRupee className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          <span>{t('sup.paySupplier')}</span>
                         </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setLedgerSupplier(sup)}
+                        className="btn-ghost h-8 px-2.5 text-xs"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        <span>{t('sup.viewHistory')}</span>
+                      </button>
+                      {canManage && (
                         <button
                           type="button"
                           onClick={() => {
@@ -401,14 +446,15 @@ export const SuppliersPage: React.FC = () => {
                         >
                           <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
                         </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
+        <PaginationBar pagination={supData?.pagination} onPageChange={setPage} />
       </div>
       )}
 

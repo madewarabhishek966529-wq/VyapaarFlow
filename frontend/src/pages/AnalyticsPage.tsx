@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ResponsiveContainer,
@@ -14,21 +14,33 @@ import {
   EXPENSE_CATEGORIES,
   type AnalyticsOverview,
   type Expense,
-  type ExpenseCategory
+  type ExpenseCategory,
+  type PaginationMeta
 } from '@vyapaarflow/shared';
 import { api } from '../lib/api';
 import { formatDate, formatINR, formatShortDay } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useStore } from '../context/StoreContext';
 import { Modal } from '../components/Modal';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { PaginationBar } from '../components/PaginationBar';
+import { EmptyState } from '../components/EmptyState';
+import { DashboardSkeleton, ErrorBanner, TableSkeleton } from '../components/Skeletons';
 
 export const AnalyticsPage: React.FC = () => {
   const { t } = useLanguage();
+  const { canManage } = useStore();
   const queryClient = useQueryClient();
 
   const [days, setDays] = useState<'7' | '30' | '90'>('30');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [tab, setTab] = useState<'profit' | 'gst' | 'expenses'>('profit');
   const [expCategoryFilter, setExpCategoryFilter] = useState('All');
+  const [expensePage, setExpensePage] = useState(1);
   const [addExpenseOpen, setAddExpenseOpen] = useState(false);
+  const [deleteTargetExpense, setDeleteTargetExpense] = useState<Expense | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expForm, setExpForm] = useState({
     category: 'Electricity' as ExpenseCategory,
     title: '',
@@ -38,23 +50,47 @@ export const AnalyticsPage: React.FC = () => {
     note: ''
   });
 
-  const { data: overview, isLoading } = useQuery({
-    queryKey: ['analytics-overview', days],
-    queryFn: async () => {
+  useEffect(() => {
+    setExpensePage(1);
+  }, [expCategoryFilter]);
+
+  const useCustomRange = Boolean(fromDate && toDate && fromDate <= toDate);
+  const rangeQuery = useCustomRange
+    ? `from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}`
+    : `days=${days}`;
+
+  const {
+    data: overview,
+    isLoading,
+    isError,
+    error,
+    refetch
+  } = useQuery({
+    queryKey: ['analytics-overview', days, fromDate, toDate],
+    queryFn: async ({ signal }) => {
       const res = await api.get<{ success: boolean; data: AnalyticsOverview }>(
-        `/analytics/overview?days=${days}`
+        `/analytics/overview?${rangeQuery}`,
+        { signal }
       );
       return res.data;
     }
   });
 
-  const { data: expenseData } = useQuery({
-    queryKey: ['expenses', expCategoryFilter],
-    queryFn: async () => {
+  const {
+    data: expenseData,
+    isLoading: expensesLoading
+  } = useQuery({
+    queryKey: ['expenses', expCategoryFilter, expensePage],
+    queryFn: async ({ signal }) => {
       const res = await api.get(
-        `/expenses?category=${encodeURIComponent(expCategoryFilter)}`
+        `/expenses?category=${encodeURIComponent(expCategoryFilter)}&page=${expensePage}&limit=25`,
+        { signal }
       );
-      return res.data as { expenses: Expense[]; totalAmount: number };
+      return res.data as {
+        expenses: Expense[];
+        totalAmount: number;
+        pagination?: PaginationMeta;
+      };
     }
   });
 
@@ -65,6 +101,7 @@ export const AnalyticsPage: React.FC = () => {
         amount: Number(expForm.amount)
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       setAddExpenseOpen(false);
       setExpForm({
         category: 'Electricity',
@@ -76,14 +113,23 @@ export const AnalyticsPage: React.FC = () => {
       });
       queryClient.invalidateQueries({ queryKey: ['expenses'] });
       queryClient.invalidateQueries({ queryKey: ['analytics-overview'] });
-    }
+      queryClient.invalidateQueries({ queryKey: ['galla-today'] });
+    },
+    onError: (err: any) => setErrorMsg(err.message || 'Could not save expense')
   });
 
   const deleteExpenseMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/expenses/${id}`),
     onSuccess: () => {
+      setErrorMsg(null);
+      setDeleteTargetExpense(null);
       queryClient.invalidateQueries({ queryKey: ['expenses'] });
       queryClient.invalidateQueries({ queryKey: ['analytics-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['galla-today'] });
+    },
+    onError: (err: any) => {
+      setDeleteTargetExpense(null);
+      setErrorMsg(err.message || 'Could not delete expense');
     }
   });
 
@@ -108,15 +154,21 @@ export const AnalyticsPage: React.FC = () => {
           <p className="text-sm text-ink-secondary mt-1">{t('ana.subtitle')}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-0.5 rounded-lg bg-khata-raised border border-khata-rule">
             {(['7', '30', '90'] as const).map((d) => (
               <button
                 key={d}
                 type="button"
-                onClick={() => setDays(d)}
+                onClick={() => {
+                  setFromDate('');
+                  setToDate('');
+                  setDays(d);
+                }}
                 className={`h-8 px-3 rounded-md text-xs font-mono font-medium transition-colors ${
-                  days === d ? 'bg-khata-card text-ink-primary shadow-khata' : 'text-ink-secondary'
+                  !useCustomRange && days === d
+                    ? 'bg-khata-card text-ink-primary shadow-khata'
+                    : 'text-ink-secondary'
                 }`}
               >
                 {d}D
@@ -124,8 +176,26 @@ export const AnalyticsPage: React.FC = () => {
             ))}
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="date"
+              aria-label={t('ana.fromDate')}
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className="khata-input h-9 w-[136px] text-xs font-mono px-2"
+            />
+            <span className="text-xs text-ink-muted">–</span>
+            <input
+              type="date"
+              aria-label={t('ana.toDate')}
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className="khata-input h-9 w-[136px] text-xs font-mono px-2"
+            />
+          </div>
+
           <a
-            href={api.csvUrl(`/analytics/export-csv?days=${days}`)}
+            href={api.csvUrl(`/analytics/export-csv?${rangeQuery}`)}
             className="btn-secondary h-9 px-3.5 text-xs"
           >
             <Download className="w-4 h-4" strokeWidth={1.5} />
@@ -133,6 +203,17 @@ export const AnalyticsPage: React.FC = () => {
           </a>
         </div>
       </div>
+
+      {fromDate && toDate && fromDate > toDate && (
+        <ErrorBanner message="Start date must be on or before end date." />
+      )}
+      {errorMsg && <ErrorBanner message={errorMsg} />}
+      {isError && (
+        <ErrorBanner
+          message={(error as Error)?.message || 'Could not load sales & profit analytics'}
+          onRetry={() => refetch()}
+        />
+      )}
 
       {/* 4 Reconciled P&L Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -198,7 +279,7 @@ export const AnalyticsPage: React.FC = () => {
       </div>
 
       {isLoading || !overview ? (
-        <div className="py-16 text-center text-sm text-ink-muted">{t('common.loading')}</div>
+        <DashboardSkeleton />
       ) : tab === 'profit' ? (
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
           {/* Primary Chart (2/3 width) */}
@@ -354,48 +435,66 @@ export const AnalyticsPage: React.FC = () => {
             </button>
           </div>
 
-          <div className="khata-card overflow-hidden">
-            <table className="w-full text-sm text-left">
-              <thead>
-                <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
-                  <th className="py-3 px-5 font-medium">Expense</th>
-                  <th className="py-3 px-4 font-medium">Category</th>
-                  <th className="py-3 px-4 font-medium">{t('common.date')}</th>
-                  <th className="py-3 px-4 font-medium text-right">{t('common.amount')}</th>
-                  <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-khata-rule">
-                {(expenseData?.expenses || []).map((exp) => (
-                  <tr key={exp._id} className="hover:bg-khata-raised/35">
-                    <td className="py-3 px-5">
-                      <div className="font-medium text-ink-primary">{exp.title}</div>
-                      {exp.note && <div className="text-xs text-ink-muted">{exp.note}</div>}
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className="px-2 py-0.5 rounded bg-khata-raised text-xs text-ink-secondary">
-                        {exp.category}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-xs text-ink-muted">{formatDate(exp.date)}</td>
-                    <td className="py-3 px-4 text-right num font-medium text-vermilion">
-                      {formatINR(exp.amount)}
-                    </td>
-                    <td className="py-3 px-5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => deleteExpenseMutation.mutate(exp._id)}
-                        className="btn-ghost h-8 px-2 text-ink-muted hover:text-vermilion"
-                        aria-label="Delete expense"
-                      >
-                        <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {expensesLoading ? (
+            <TableSkeleton rows={5} />
+          ) : (expenseData?.expenses || []).length === 0 ? (
+            <div className="khata-card">
+              <EmptyState
+                title="No operating expenses logged"
+                description="Record shop rent, electricity, helper wages, or transport expenses to calculate true net profit."
+                actionLabel={t('ana.addExpense')}
+                onAction={() => setAddExpenseOpen(true)}
+              />
+            </div>
+          ) : (
+            <div className="khata-card overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead>
+                    <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                      <th className="py-3 px-5 font-medium">Expense</th>
+                      <th className="py-3 px-4 font-medium">Category</th>
+                      <th className="py-3 px-4 font-medium">{t('common.date')}</th>
+                      <th className="py-3 px-4 font-medium text-right">{t('common.amount')}</th>
+                      <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-khata-rule">
+                    {(expenseData?.expenses || []).map((exp) => (
+                      <tr key={exp._id} className="hover:bg-khata-raised/35">
+                        <td className="py-3 px-5">
+                          <div className="font-medium text-ink-primary">{exp.title}</div>
+                          {exp.note && <div className="text-xs text-ink-muted">{exp.note}</div>}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="px-2 py-0.5 rounded bg-khata-raised text-xs text-ink-secondary">
+                            {exp.category}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-ink-muted">{formatDate(exp.date)}</td>
+                        <td className="py-3 px-4 text-right num font-medium text-vermilion">
+                          {formatINR(exp.amount)}
+                        </td>
+                        <td className="py-3 px-5 text-right">
+                          {canManage && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTargetExpense(exp)}
+                              className="btn-ghost h-8 px-2 text-ink-muted hover:text-vermilion"
+                              aria-label="Delete expense"
+                            >
+                              <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <PaginationBar pagination={expenseData?.pagination} onPageChange={setExpensePage} />
+            </div>
+          )}
         </div>
       )}
 
@@ -480,6 +579,20 @@ export const AnalyticsPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+      <ConfirmModal
+        open={!!deleteTargetExpense}
+        title="Delete operating expense"
+        description={
+          deleteTargetExpense
+            ? `Remove "${deleteTargetExpense.title}" (${formatINR(deleteTargetExpense.amount)}) from your expense ledger?`
+            : ''
+        }
+        confirmLabel={t('common.delete')}
+        destructive
+        isLoading={deleteExpenseMutation.isPending}
+        onConfirm={() => deleteTargetExpense && deleteExpenseMutation.mutate(deleteTargetExpense._id)}
+        onCancel={() => setDeleteTargetExpense(null)}
+      />
     </div>
   );
 };

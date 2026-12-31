@@ -30,8 +30,6 @@ export default defineConfig({
           'vendor-react': ['react', 'react-dom', 'react-router-dom'],
           'vendor-query': ['@tanstack/react-query'],
           'vendor-charts': ['recharts'],
-          'vendor-pdf': ['jspdf', 'html2canvas'],
-          'vendor-scanner': ['@zxing/browser', '@zxing/library'],
           'vendor-icons': ['lucide-react']
         }
       }

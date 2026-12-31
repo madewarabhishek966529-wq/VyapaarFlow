@@ -16,6 +16,7 @@ import { api } from '../lib/api';
 import { formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useDevice } from '../context/DeviceContext';
+import { useStore } from '../context/StoreContext';
 import { Modal } from './Modal';
 
 type SpeechLang = 'en-IN' | 'hi-IN' | 'mr-IN';
@@ -55,6 +56,7 @@ function generateQuickSku(name: string): string {
 export const VoiceBillModal: React.FC = () => {
   const { t, language } = useLanguage();
   const { voiceModalOpen, closeVoiceModal, submitVoiceResult } = useDevice();
+  const { canManage } = useStore();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
 
@@ -399,14 +401,16 @@ export const VoiceBillModal: React.FC = () => {
                   {parsed.detectedPaymentMode}
                 </span>
               )}
-              <button
-                type="button"
-                onClick={() => openQuickAdd('', 1, null)}
-                className="h-7 px-2.5 rounded-md bg-khata-card border border-khata-rule-strong hover:border-ochre text-xs font-medium text-ochre-dark inline-flex items-center gap-1 transition-colors"
-              >
-                <PackagePlus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>{t('voice.quickAdd')}</span>
-              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => openQuickAdd('', 1, null)}
+                  className="h-7 px-2.5 rounded-md bg-khata-card border border-khata-rule-strong hover:border-ochre text-xs font-medium text-ochre-dark inline-flex items-center gap-1 transition-colors"
+                >
+                  <PackagePlus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{t('voice.quickAdd')}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -474,16 +478,18 @@ export const VoiceBillModal: React.FC = () => {
                         (qty {item.suggestedQuantity})
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openQuickAdd(item.suggestedName, item.suggestedQuantity, item.rawText)
-                      }
-                      className="h-7 px-2.5 rounded-md bg-ochre hover:bg-ochre-hover text-white font-medium inline-flex items-center gap-1 shrink-0 transition-colors"
-                    >
-                      <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
-                      <span>{t('voice.quickAdd')}</span>
-                    </button>
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openQuickAdd(item.suggestedName, item.suggestedQuantity, item.rawText)
+                        }
+                        className="h-7 px-2.5 rounded-md bg-ochre hover:bg-ochre-hover text-white font-medium inline-flex items-center gap-1 shrink-0 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        <span>{t('voice.quickAdd')}</span>
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
