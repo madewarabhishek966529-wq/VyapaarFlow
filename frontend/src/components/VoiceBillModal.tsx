@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Mic, MicOff, Plus, Minus, Check, AlertCircle } from 'lucide-react';
+import { Mic, MicOff, Plus, Minus, Check, AlertCircle, PackagePlus, X } from 'lucide-react';
 import {
+  GST_SLABS,
+  PRODUCT_CATEGORIES,
+  UNITS,
   parseVoiceBillCommand,
   type Customer,
+  type ParsedVoiceLine,
   type Product,
   type VoiceBillParseResult
 } from '@vyapaarflow/shared';
@@ -33,15 +37,25 @@ const SAMPLE_COMMANDS: { label: string; lang: SpeechLang; text: string }[] = [
     text: 'एक आटा, दो चाय पत्ती और एक सर्फ नकद'
   },
   {
-    label: 'English',
+    label: 'With New Item',
     lang: 'en-IN',
-    text: '2 parle biscuits and 1 colgate cash'
+    text: '2 maggi and 1 kilo sugar cash'
   }
 ];
+
+function generateQuickSku(name: string): string {
+  const letters = name
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 3);
+  const prefix = letters.length >= 2 ? letters : 'ITM';
+  return `${prefix}-${String(Date.now()).slice(-4)}`;
+}
 
 export const VoiceBillModal: React.FC = () => {
   const { t, language } = useLanguage();
   const { voiceModalOpen, closeVoiceModal, submitVoiceResult } = useDevice();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
 
   const [speechLang, setSpeechLang] = useState<SpeechLang>(() =>
@@ -52,6 +66,22 @@ export const VoiceBillModal: React.FC = () => {
   const [micError, setMicError] = useState<string | null>(null);
   const [qtyOverrides, setQtyOverrides] = useState<Record<string, number>>({});
   const recognitionRef = useRef<any>(null);
+
+  // Inline quick-create product state for unmatched spoken items or manual additions
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [resolvingRawText, setResolvingRawText] = useState<string | null>(null);
+  const [resolvedRawTexts, setResolvedRawTexts] = useState<string[]>([]);
+  const [manualAddedLines, setManualAddedLines] = useState<ParsedVoiceLine[]>([]);
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [quickForm, setQuickForm] = useState({
+    name: '',
+    sellingPrice: '',
+    unit: 'pcs',
+    stock: '20',
+    gstRate: '0',
+    category: PRODUCT_CATEGORIES[PRODUCT_CATEGORIES.length - 1] as string,
+    billQty: 1
+  });
 
   const { data: products } = useQuery({
     queryKey: ['products-catalog'],
@@ -86,18 +116,98 @@ export const VoiceBillModal: React.FC = () => {
     }
   }, [voiceModalOpen]);
 
+  const quickCreateMutation = useMutation({
+    mutationFn: async () => {
+      const sell = Number(quickForm.sellingPrice);
+      const stock = Math.max(1, Number(quickForm.stock) || 10);
+      const res = await api.post<{ success: boolean; data: Product }>('/products', {
+        name: quickForm.name.trim(),
+        sku: generateQuickSku(quickForm.name),
+        category: quickForm.category,
+        unit: quickForm.unit,
+        costPrice: Math.round(sell * 0.85 * 100) / 100,
+        sellingPrice: sell,
+        mrp: sell,
+        gstRate: Number(quickForm.gstRate) || 0,
+        stock,
+        minStock: Math.min(5, stock)
+      });
+      return res.data;
+    },
+    onSuccess: (createdProduct) => {
+      setQuickError(null);
+      const billQty = Math.max(0.25, Number(quickForm.billQty) || 1);
+      setManualAddedLines((prev) => [
+        ...prev.filter((l) => l.product._id !== createdProduct._id),
+        {
+          product: createdProduct,
+          quantity: billQty,
+          matchedText: resolvingRawText || createdProduct.name,
+          confidence: 1
+        }
+      ]);
+      if (resolvingRawText) {
+        setResolvedRawTexts((prev) => [...prev, resolvingRawText]);
+      }
+      setQuickAddOpen(false);
+      setResolvingRawText(null);
+      [
+        'products-catalog',
+        'products-inventory',
+        'products-alerts',
+        'analytics-overview',
+        'store-profile'
+      ].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+    },
+    onError: (err: any) => setQuickError(err.message || 'Could not create product')
+  });
+
+  const openQuickAdd = (suggestedName = '', suggestedQuantity = 1, rawText: string | null = null) => {
+    setQuickError(null);
+    setResolvingRawText(rawText);
+    setQuickForm({
+      name: suggestedName,
+      sellingPrice: '',
+      unit: 'pcs',
+      stock: String(Math.max(20, Math.ceil(suggestedQuantity))),
+      gstRate: '0',
+      category: PRODUCT_CATEGORIES[PRODUCT_CATEGORIES.length - 1] as string,
+      billQty: suggestedQuantity
+    });
+    setQuickAddOpen(true);
+  };
+
   const parsed: VoiceBillParseResult = useMemo(() => {
     const raw = parseVoiceBillCommand(transcript, products || [], customers || []);
+    const mergedMap = new Map<string, ParsedVoiceLine>();
+
+    for (const line of raw.items) {
+      mergedMap.set(line.product._id, line);
+    }
+    for (const manual of manualAddedLines) {
+      if (!mergedMap.has(manual.product._id)) {
+        mergedMap.set(manual.product._id, manual);
+      }
+    }
+
+    const items = Array.from(mergedMap.values())
+      .map((line) => ({
+        ...line,
+        quantity: qtyOverrides[line.product._id] ?? line.quantity
+      }))
+      .filter((line) => line.quantity > 0);
+
+    const remainingDetails = (raw.unmatchedDetails || []).filter(
+      (u) => !resolvedRawTexts.includes(u.rawText)
+    );
+
     return {
       ...raw,
-      items: raw.items
-        .map((line) => ({
-          ...line,
-          quantity: qtyOverrides[line.product._id] ?? line.quantity
-        }))
-        .filter((line) => line.quantity > 0)
+      items,
+      unmatched: remainingDetails.map((u) => u.rawText),
+      unmatchedDetails: remainingDetails
     };
-  }, [transcript, products, customers, qtyOverrides]);
+  }, [transcript, products, customers, qtyOverrides, manualAddedLines, resolvedRawTexts]);
 
   const startListening = () => {
     setMicError(null);
@@ -147,12 +257,21 @@ export const VoiceBillModal: React.FC = () => {
     setListening(false);
   };
 
+  const resetAll = () => {
+    setTranscript('');
+    setQtyOverrides({});
+    setManualAddedLines([]);
+    setResolvedRawTexts([]);
+    setQuickAddOpen(false);
+    setResolvingRawText(null);
+    setQuickError(null);
+  };
+
   const handleApplyToBill = () => {
     if (parsed.items.length === 0) return;
     stopListening();
     submitVoiceResult(parsed);
-    setTranscript('');
-    setQtyOverrides({});
+    resetAll();
     closeVoiceModal();
     navigate('/billing');
   };
@@ -203,9 +322,7 @@ export const VoiceBillModal: React.FC = () => {
             type="button"
             onClick={listening ? stopListening : startListening}
             className={`h-10 px-4 rounded-lg text-sm font-medium inline-flex items-center gap-2 transition-colors ${
-              listening
-                ? 'bg-vermilion text-white'
-                : 'bg-ochre hover:bg-ochre-hover text-white'
+              listening ? 'bg-vermilion text-white' : 'bg-ochre hover:bg-ochre-hover text-white'
             }`}
           >
             {listening ? (
@@ -256,6 +373,7 @@ export const VoiceBillModal: React.FC = () => {
                 setSpeechLang(sample.lang);
                 setTranscript(sample.text);
                 setQtyOverrides({});
+                setResolvedRawTexts([]);
               }}
               className="h-7 px-2.5 rounded-md bg-khata-raised hover:bg-khata-hover text-xs text-ink-secondary transition-colors"
             >
@@ -281,6 +399,14 @@ export const VoiceBillModal: React.FC = () => {
                   {parsed.detectedPaymentMode}
                 </span>
               )}
+              <button
+                type="button"
+                onClick={() => openQuickAdd('', 1, null)}
+                className="h-7 px-2.5 rounded-md bg-khata-card border border-khata-rule-strong hover:border-ochre text-xs font-medium text-ochre-dark inline-flex items-center gap-1 transition-colors"
+              >
+                <PackagePlus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>{t('voice.quickAdd')}</span>
+              </button>
             </div>
           </div>
 
@@ -332,13 +458,158 @@ export const VoiceBillModal: React.FC = () => {
             </div>
           )}
 
-          {parsed.unmatched.length > 0 && (
-            <div className="pt-2 border-t border-khata-rule text-xs text-ink-muted">
-              {t('voice.unmatched')}:{' '}
-              <span className="text-ochre-dark">{parsed.unmatched.join(', ')}</span>
+          {/* Unmatched Spoken Items -> 1-Click Inline Quick Create */}
+          {parsed.unmatchedDetails.length > 0 && (
+            <div className="pt-2.5 border-t border-khata-rule space-y-2">
+              <div className="text-xs text-ink-secondary">{t('voice.unmatched')}:</div>
+              <div className="space-y-1.5">
+                {parsed.unmatchedDetails.map((item) => (
+                  <div
+                    key={item.rawText}
+                    className="px-3 py-2 rounded-lg bg-ochre-soft/60 border border-ochre/25 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-medium text-ink-primary">{item.suggestedName}</span>
+                      <span className="ml-1.5 font-mono text-ink-muted">
+                        (qty {item.suggestedQuantity})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openQuickAdd(item.suggestedName, item.suggestedQuantity, item.rawText)
+                      }
+                      className="h-7 px-2.5 rounded-md bg-ochre hover:bg-ochre-hover text-white font-medium inline-flex items-center gap-1 shrink-0 transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      <span>{t('voice.quickAdd')}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
+
+        {/* Inline Quick-Add New Product Form */}
+        {quickAddOpen && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              quickCreateMutation.mutate();
+            }}
+            className="rounded-xl border border-ochre/40 bg-khata-card p-4 space-y-3 shadow-khata"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-ochre-dark">
+                {t('voice.newProductTitle')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setQuickAddOpen(false)}
+                className="w-6 h-6 rounded hover:bg-khata-raised flex items-center justify-center text-ink-muted"
+              >
+                <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+            </div>
+
+            {quickError && (
+              <div className="px-3 py-2 rounded-lg bg-vermilion-soft text-vermilion text-xs">
+                {quickError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="col-span-2">
+                <label className="block text-[11px] text-ink-secondary mb-1">Product name</label>
+                <input
+                  type="text"
+                  required
+                  value={quickForm.name}
+                  onChange={(e) => setQuickForm((f) => ({ ...f, name: e.target.value }))}
+                  placeholder="e.g. Sugar 1kg"
+                  className="khata-input h-9"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-ink-secondary mb-1">Sell price (₹)</label>
+                <input
+                  type="number"
+                  min={1}
+                  step="0.01"
+                  required
+                  autoFocus
+                  value={quickForm.sellingPrice}
+                  onChange={(e) => setQuickForm((f) => ({ ...f, sellingPrice: e.target.value }))}
+                  placeholder="48"
+                  className="khata-input h-9 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-ink-secondary mb-1">Bill qty</label>
+                <input
+                  type="number"
+                  min={0.25}
+                  step="0.25"
+                  required
+                  value={quickForm.billQty}
+                  onChange={(e) =>
+                    setQuickForm((f) => ({ ...f, billQty: Number(e.target.value) || 1 }))
+                  }
+                  className="khata-input h-9 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-ink-secondary mb-1">Unit</label>
+                <select
+                  value={quickForm.unit}
+                  onChange={(e) => setQuickForm((f) => ({ ...f, unit: e.target.value }))}
+                  className="khata-select w-full h-9 text-xs"
+                >
+                  {UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-ink-secondary mb-1">Opening stock</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={quickForm.stock}
+                  onChange={(e) => setQuickForm((f) => ({ ...f, stock: e.target.value }))}
+                  className="khata-input h-9 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-ink-secondary mb-1">GST %</label>
+                <select
+                  value={quickForm.gstRate}
+                  onChange={(e) => setQuickForm((f) => ({ ...f, gstRate: e.target.value }))}
+                  className="khata-select w-full h-9 text-xs font-mono"
+                >
+                  {GST_SLABS.map((g) => (
+                    <option key={g} value={String(g)}>
+                      {g}%
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  disabled={quickCreateMutation.isPending}
+                  className="btn-primary h-9 w-full text-xs"
+                >
+                  {t('voice.saveAndAdd')}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
 
         {/* Footer Actions */}
         <div className="flex items-center justify-between gap-3 pt-2 border-t border-khata-rule">
@@ -347,14 +618,7 @@ export const VoiceBillModal: React.FC = () => {
             <span className="num font-medium text-ink-primary">{formatINR(estimatedTotal)}</span>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setTranscript('');
-                setQtyOverrides({});
-              }}
-              className="btn-secondary h-9 px-3 text-xs"
-            >
+            <button type="button" onClick={resetAll} className="btn-secondary h-9 px-3 text-xs">
               Clear
             </button>
             <button

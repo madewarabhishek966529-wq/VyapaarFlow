@@ -203,6 +203,32 @@ describe('VyapaarFlow Core Features Integration Suite', () => {
     const marathi = parseVoiceBillCommand('दोन तांदूळ आणि एक तेल', products, customers);
     expect(marathi.items.find((i) => i.product.sku === 'RIC-5K')?.quantity).toBe(2);
     expect(marathi.items.find((i) => i.product.sku === 'OIL-1L')?.quantity).toBe(1);
+
+    // Unknown spoken product extracts suggestedName & quantity, then matches once created
+    const withNew = parseVoiceBillCommand('2 maggi and 3 kilo sugar', products, customers);
+    expect(withNew.unmatchedDetails[0]).toMatchObject({
+      suggestedName: 'Sugar',
+      suggestedQuantity: 3
+    });
+
+    const createdSugar = await request(app).post('/api/products').send({
+      name: 'Sugar',
+      sku: 'SUG-VOICE',
+      category: 'General',
+      unit: 'kg',
+      costPrice: 40,
+      sellingPrice: 46,
+      mrp: 48,
+      gstRate: 5,
+      stock: 30,
+      minStock: 5
+    });
+    expect(createdSugar.status).toBe(201);
+
+    const refreshedProds = (await request(app).get('/api/products')).body.data.products;
+    const afterCreate = parseVoiceBillCommand('2 maggi and 3 kilo sugar', refreshedProds, customers);
+    expect(afterCreate.items.find((i) => i.product.sku === 'SUG-VOICE')?.quantity).toBe(3);
+    expect(afterCreate.unmatchedDetails.length).toBe(0);
   });
 
   it('serves Smart Reorder WhatsApp POs, Morning Udhaar Queue, Repeat Last Bill, and Nightly Galla Tally', async () => {

@@ -8,9 +8,16 @@ export interface ParsedVoiceLine {
   confidence: number;
 }
 
+export interface UnmatchedVoiceLine {
+  rawText: string;
+  suggestedName: string;
+  suggestedQuantity: number;
+}
+
 export interface VoiceBillParseResult {
   items: ParsedVoiceLine[];
   unmatched: string[];
+  unmatchedDetails: UnmatchedVoiceLine[];
   detectedCustomer?: Customer;
   detectedPaymentMode?: PaymentMode;
 }
@@ -334,7 +341,8 @@ function expandTokens(words: string[]): string[] {
 function scoreProductMatch(queryTokens: string[], product: Product): number {
   if (queryTokens.length === 0) return 0;
   const prodText = `${product.name} ${product.sku} ${product.category}`.toLowerCase();
-  const prodTokens = prodText.split(/[^a-z0-9]+/).filter(Boolean);
+  // Unicode-aware split so newly added Hindi/Marathi product names match directly
+  const prodTokens = prodText.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
 
   let hits = 0;
   for (const qt of queryTokens) {
@@ -362,7 +370,7 @@ export function parseVoiceBillCommand(
 ): VoiceBillParseResult {
   const normalized = normalizeText(rawTranscript);
   if (!normalized) {
-    return { items: [], unmatched: [] };
+    return { items: [], unmatched: [], unmatchedDetails: [] };
   }
 
   const detectedPaymentMode = detectPaymentMode(normalized);
@@ -420,6 +428,7 @@ export function parseVoiceBillCommand(
 
   const matchedMap = new Map<string, ParsedVoiceLine>();
   const unmatched: string[] = [];
+  const unmatchedDetails: UnmatchedVoiceLine[] = [];
 
   for (const seg of segments) {
     const words = seg.split(/\s+/).filter(Boolean);
@@ -462,12 +471,23 @@ export function parseVoiceBillCommand(
       }
     } else {
       unmatched.push(seg);
+      const cleanNameWords = itemWords.filter((w) => !STOP_WORDS.has(w));
+      const suggestedName = cleanNameWords
+        .map((w) => (w[0] ? w[0].toUpperCase() + w.slice(1) : w))
+        .join(' ')
+        .trim();
+      unmatchedDetails.push({
+        rawText: seg,
+        suggestedName: suggestedName || seg,
+        suggestedQuantity: quantity
+      });
     }
   }
 
   return {
     items: Array.from(matchedMap.values()),
     unmatched,
+    unmatchedDetails,
     detectedCustomer,
     detectedPaymentMode
   };
