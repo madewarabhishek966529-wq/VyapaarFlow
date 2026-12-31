@@ -2,255 +2,75 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ============================================================ */
-/* Centralized Official Design-Token System (Section 2 & 15)     */
-/* ============================================================ */
-:root {
-  /* Light Theme (Default: Enterprise SME SaaS Identity) */
-  --color-primary: #142D4E;          /* Deep Navy */
-  --color-secondary: #256D85;        /* Ocean Blue (Dominant Accent) */
-  --color-accent: #D97706;           /* Amber (Primary Action CTA) */
-  --color-background: #F5F7FA;       /* Light Grey Main Canvas */
-  --color-surface: #FFFFFF;          /* Pure White Cards & Forms */
-  --color-surface-subtle: #F8FAFC;
-  --color-text: #253449;             /* Primary Text */
-  --color-text-secondary: #64748B;   /* Secondary Text */
-  --color-text-muted: #94A3B8;       /* Muted Text */
-  --color-border: #E5EBF2;           /* Border */
-  
-  --color-success: #16A34A;
-  --color-warning: #D97706;
-  --color-danger: #DC4C4C;
-  --color-info: #3685D6;
-}
-
-.dark {
-  /* Dark Mode (Section 13) */
-  --color-primary: #142D4E;
-  --color-secondary: #368AA5;        /* Ocean Blue for Dark Surface */
-  --color-accent: #F0A43A;           /* Amber for Dark Surface */
-  --color-background: #101B2B;       /* Dark Background */
-  --color-surface: #1C2C40;          /* Dark Surface */
-  --color-surface-subtle: #142334;
-  --color-text: #F1F5F9;             /* Dark Primary Text */
-  --color-text-secondary: #A7B4C5;   /* Dark Secondary Text */
-  --color-text-muted: #64748B;
-  --color-border: #283A52;           /* Dark Border */
-
-  --color-success: #16A34A;
-  --color-warning: #F0A43A;
-  --color-danger: #EF4444;
-  --color-info: #38BDF8;
-}
-
 @layer base {
-  html {
-    scroll-behavior: smooth;
-  }
+  html,
   body {
-    background-color: var(--color-background);
-    color: var(--color-text);
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-    min-height: 100vh;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    overflow-x: hidden;
+    background-color: #f7f4ee;
+    color: #1f1b16;
+    font-feature-settings: 'cv02', 'cv03', 'cv04';
   }
-  ::selection {
-    background-color: #256D85;
-    color: #FFFFFF;
+
+  button,
+  input,
+  select,
+  textarea {
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   }
 }
 
-/* ============================================================ */
-/* Reusable Component Design System (Section 11)                 */
-/* ============================================================ */
 @layer components {
-  /* Professional Card */
-  .vf-card {
-    background-color: var(--color-surface);
-    color: var(--color-text);
-    border: 1px solid var(--color-border);
-    border-radius: 0.875rem;
-    box-shadow: 0 1px 3px 0 rgba(20, 45, 78, 0.05);
-    transition: box-shadow 0.2s ease, border-color 0.2s ease;
-  }
-  .vf-card:hover {
-    box-shadow: 0 4px 6px -1px rgba(20, 45, 78, 0.07);
+  .khata-card {
+    @apply bg-khata-card border border-khata-rule rounded-xl shadow-khata;
   }
 
-  /* Backward compatibility for glass-card class -> converts to clean professional card */
-  .glass-card {
-    background-color: var(--color-surface);
-    color: var(--color-text);
-    border: 1px solid var(--color-border);
-    border-radius: 0.875rem;
-    box-shadow: 0 1px 3px 0 rgba(20, 45, 78, 0.05);
-    transition: box-shadow 0.2s ease, border-color 0.2s ease;
-  }
-  .glass-card:hover {
-    box-shadow: 0 4px 8px -1px rgba(20, 45, 78, 0.08);
+  .khata-input {
+    @apply w-full h-10 px-3 rounded-lg bg-khata-card border border-khata-rule-strong text-sm text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-ochre focus:ring-2 focus:ring-ochre/20 transition-colors duration-150;
   }
 
-  /* Primary CTA Button (Amber) */
-  .vf-btn-primary {
-    background-color: #D97706;
-    color: #FFFFFF;
-    font-weight: 600;
-    border-radius: 0.625rem;
-    padding: 0.5rem 1rem;
-    font-size: 0.875rem;
-    box-shadow: 0 2px 4px 0 rgba(217, 119, 6, 0.25);
-    transition: all 0.18s ease;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-  }
-  .vf-btn-primary:hover {
-    background-color: #B45309;
-    transform: translateY(-0.5px);
-  }
-  .vf-btn-primary:active {
-    transform: translateY(0) scale(0.98);
+  .khata-select {
+    @apply h-10 px-3 rounded-lg bg-khata-card border border-khata-rule-strong text-sm text-ink-primary focus:outline-none focus:border-ochre focus:ring-2 focus:ring-ochre/20 transition-colors duration-150;
   }
 
-  /* Secondary Button (Ocean Blue) */
-  .vf-btn-secondary {
-    background-color: #256D85;
-    color: #FFFFFF;
-    font-weight: 600;
-    border-radius: 0.625rem;
-    padding: 0.5rem 1rem;
-    font-size: 0.875rem;
-    box-shadow: 0 2px 4px 0 rgba(37, 109, 133, 0.25);
-    transition: all 0.18s ease;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-  }
-  .vf-btn-secondary:hover {
-    background-color: #1C5467;
-    transform: translateY(-0.5px);
-  }
-  .vf-btn-secondary:active {
-    transform: translateY(0) scale(0.98);
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 h-10 px-4 rounded-lg bg-ochre hover:bg-ochre-hover active:scale-[0.98] text-white text-sm font-medium shadow-khata transition-[background-color,transform] duration-150 disabled:opacity-50 disabled:pointer-events-none;
   }
 
-  /* Outline Button */
-  .vf-btn-outline {
-    background-color: transparent;
-    color: var(--color-text-secondary);
-    border: 1px solid var(--color-border);
-    font-weight: 500;
-    border-radius: 0.625rem;
-    padding: 0.5rem 1rem;
-    font-size: 0.875rem;
-    transition: all 0.18s ease;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-  }
-  .vf-btn-outline:hover {
-    background-color: rgba(37, 109, 133, 0.08);
-    color: #256D85;
-    border-color: #256D85;
+  .btn-ink {
+    @apply inline-flex items-center justify-center gap-2 h-10 px-4 rounded-lg bg-ink-primary hover:bg-[#332C24] active:scale-[0.98] text-khata-card text-sm font-medium shadow-khata transition-[background-color,transform] duration-150 disabled:opacity-50 disabled:pointer-events-none;
   }
 
-  /* Form Input */
-  .vf-input {
-    background-color: var(--color-surface);
-    color: var(--color-text);
-    border: 1px solid var(--color-border);
-    border-radius: 0.625rem;
-    padding: 0.5rem 0.875rem;
-    font-size: 0.875rem;
-    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 h-10 px-4 rounded-lg bg-khata-raised hover:bg-khata-hover active:scale-[0.98] text-ink-primary border border-khata-rule-strong text-sm font-medium transition-[background-color,transform] duration-150 disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 h-9 px-3 rounded-lg text-ink-secondary hover:text-ink-primary hover:bg-khata-raised text-sm font-medium transition-colors duration-150;
+  }
+
+  .keycap {
+    @apply inline-flex items-center justify-center px-1.5 h-5 rounded text-[11px] font-mono text-ink-secondary bg-khata-raised border border-khata-rule-strong;
+  }
+
+  .num {
+    @apply font-mono tabular-nums;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-area,
+  .print-area * {
+    visibility: visible;
+  }
+  .print-area {
+    position: fixed;
+    left: 0;
+    top: 0;
     width: 100%;
-  }
-  .vf-input:focus {
-    outline: none;
-    border-color: #256D85;
-    box-shadow: 0 0 0 3px rgba(37, 109, 133, 0.15);
-  }
-  .vf-input::placeholder {
-    color: var(--color-text-muted);
-  }
-
-  /* Clean Status Badges */
-  .vf-badge-success {
-    background-color: rgba(22, 163, 74, 0.1);
-    color: #16A34A;
-    border: 1px solid rgba(22, 163, 74, 0.2);
-    font-weight: 600;
-    border-radius: 9999px;
-    padding: 0.2rem 0.625rem;
-    font-size: 0.75rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-  }
-  .vf-badge-warning {
-    background-color: rgba(217, 119, 6, 0.1);
-    color: #D97706;
-    border: 1px solid rgba(217, 119, 6, 0.2);
-    font-weight: 600;
-    border-radius: 9999px;
-    padding: 0.2rem 0.625rem;
-    font-size: 0.75rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-  }
-  .vf-badge-danger {
-    background-color: rgba(220, 76, 76, 0.1);
-    color: #DC4C4C;
-    border: 1px solid rgba(220, 76, 76, 0.2);
-    font-weight: 600;
-    border-radius: 9999px;
-    padding: 0.2rem 0.625rem;
-    font-size: 0.75rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-  }
-  .vf-badge-info {
-    background-color: rgba(54, 133, 214, 0.1);
-    color: #3685D6;
-    border: 1px solid rgba(54, 133, 214, 0.2);
-    font-weight: 600;
-    border-radius: 9999px;
-    padding: 0.2rem 0.625rem;
-    font-size: 0.75rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-  }
-}
-
-/* Custom Scrollbar for clean enterprise look */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--color-border);
-  border-radius: 4px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--color-text-muted);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+    background: #ffffff;
+    color: #000000;
+    padding: 16px;
   }
 }

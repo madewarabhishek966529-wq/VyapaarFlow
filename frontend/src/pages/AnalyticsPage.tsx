@@ -1,0 +1,485 @@
+import React, { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip
+} from 'recharts';
+import { Download, Plus, Trash2 } from 'lucide-react';
+import {
+  EXPENSE_CATEGORIES,
+  type AnalyticsOverview,
+  type Expense,
+  type ExpenseCategory
+} from '@vyapaarflow/shared';
+import { api } from '../lib/api';
+import { formatDate, formatINR, formatShortDay } from '../lib/format';
+import { useLanguage } from '../i18n/LanguageContext';
+import { Modal } from '../components/Modal';
+
+export const AnalyticsPage: React.FC = () => {
+  const { t } = useLanguage();
+  const queryClient = useQueryClient();
+
+  const [days, setDays] = useState<'7' | '30' | '90'>('30');
+  const [tab, setTab] = useState<'profit' | 'gst' | 'expenses'>('profit');
+  const [expCategoryFilter, setExpCategoryFilter] = useState('All');
+  const [addExpenseOpen, setAddExpenseOpen] = useState(false);
+  const [expForm, setExpForm] = useState({
+    category: 'Electricity' as ExpenseCategory,
+    title: '',
+    amount: '',
+    paymentMode: 'UPI' as 'CASH' | 'UPI' | 'BANK_TRANSFER' | 'CARD',
+    date: new Date().toISOString().slice(0, 10),
+    note: ''
+  });
+
+  const { data: overview, isLoading } = useQuery({
+    queryKey: ['analytics-overview', days],
+    queryFn: async () => {
+      const res = await api.get<{ success: boolean; data: AnalyticsOverview }>(
+        `/analytics/overview?days=${days}`
+      );
+      return res.data;
+    }
+  });
+
+  const { data: expenseData } = useQuery({
+    queryKey: ['expenses', expCategoryFilter],
+    queryFn: async () => {
+      const res = await api.get(
+        `/expenses?category=${encodeURIComponent(expCategoryFilter)}`
+      );
+      return res.data as { expenses: Expense[]; totalAmount: number };
+    }
+  });
+
+  const addExpenseMutation = useMutation({
+    mutationFn: () =>
+      api.post('/expenses', {
+        ...expForm,
+        amount: Number(expForm.amount)
+      }),
+    onSuccess: () => {
+      setAddExpenseOpen(false);
+      setExpForm({
+        category: 'Electricity',
+        title: '',
+        amount: '',
+        paymentMode: 'UPI',
+        date: new Date().toISOString().slice(0, 10),
+        note: ''
+      });
+      queryClient.invalidateQueries({ queryKey: ['expenses'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics-overview'] });
+    }
+  });
+
+  const deleteExpenseMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/expenses/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['expenses'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics-overview'] });
+    }
+  });
+
+  const chartData = (overview?.dailySeries || []).slice(-14).map((d) => ({
+    ...d,
+    label: formatShortDay(d.date)
+  }));
+
+  const maxPayment = Math.max(
+    1,
+    ...(overview?.paymentBreakdown || []).map((p) => p.amount)
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Controls */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
+            {t('ana.title')}
+          </h1>
+          <p className="text-sm text-ink-secondary mt-1">{t('ana.subtitle')}</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex p-0.5 rounded-lg bg-khata-raised border border-khata-rule">
+            {(['7', '30', '90'] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDays(d)}
+                className={`h-8 px-3 rounded-md text-xs font-mono font-medium transition-colors ${
+                  days === d ? 'bg-khata-card text-ink-primary shadow-khata' : 'text-ink-secondary'
+                }`}
+              >
+                {d}D
+              </button>
+            ))}
+          </div>
+
+          <a
+            href={api.csvUrl(`/analytics/export-csv?days=${days}`)}
+            className="btn-secondary h-9 px-3.5 text-xs"
+          >
+            <Download className="w-4 h-4" strokeWidth={1.5} />
+            <span>{t('ana.exportCsv')}</span>
+          </a>
+        </div>
+      </div>
+
+      {/* 4 Reconciled P&L Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="khata-card p-5">
+          <div className="text-xs text-ink-secondary">{t('ana.revenue')}</div>
+          <div className="mt-2 text-[28px] leading-none font-medium num text-ink-primary">
+            {formatINR(overview?.periodRevenue)}
+          </div>
+          <div className="mt-2 text-xs text-ink-muted num">{overview?.periodBills ?? 0} bills</div>
+        </div>
+
+        <div className="khata-card p-5">
+          <div className="text-xs text-ink-secondary">{t('ana.grossProfit')}</div>
+          <div className="mt-2 text-[28px] leading-none font-medium num text-ink-primary">
+            {formatINR(overview?.grossProfit)}
+          </div>
+          <div className="mt-2 text-xs text-ink-muted num">
+            {t('ana.cogs')}: {formatINR(overview?.periodCogs)}
+          </div>
+        </div>
+
+        <div className="khata-card p-5">
+          <div className="text-xs text-ink-secondary">{t('ana.expenses')}</div>
+          <div className="mt-2 text-[28px] leading-none font-medium num text-ochre-dark">
+            {formatINR(overview?.periodExpenses)}
+          </div>
+          <div className="mt-2 text-xs text-ink-muted">Rent, power, wages & misc</div>
+        </div>
+
+        <div className="khata-card p-5">
+          <div className="text-xs text-ink-secondary">{t('ana.netProfit')}</div>
+          <div
+            className={`mt-2 text-[28px] leading-none font-medium num ${
+              (overview?.netProfit ?? 0) >= 0 ? 'text-forest' : 'text-vermilion'
+            }`}
+          >
+            {formatINR(overview?.netProfit)}
+          </div>
+          <div className="mt-2 text-xs text-ink-muted num">
+            {overview?.profitMarginPercent ?? 0}% {t('dash.margin')}
+          </div>
+        </div>
+      </div>
+
+      {/* Report Tabs */}
+      <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
+        {[
+          { id: 'profit', label: t('ana.tabProfit') },
+          { id: 'gst', label: t('ana.tabGst') },
+          { id: 'expenses', label: t('ana.tabExpenses') }
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setTab(item.id as any)}
+            className={`h-8 px-4 rounded-md text-xs font-medium transition-colors ${
+              tab === item.id ? 'bg-khata-card text-ink-primary shadow-khata' : 'text-ink-secondary'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {isLoading || !overview ? (
+        <div className="py-16 text-center text-sm text-ink-muted">{t('common.loading')}</div>
+      ) : tab === 'profit' ? (
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+          {/* Primary Chart (2/3 width) */}
+          <div className="khata-card p-6 xl:col-span-2">
+            <div className="flex items-center justify-between mb-5">
+              <h2 className="text-base font-medium text-ink-primary">{t('dash.revenueChart')}</h2>
+              <div className="flex items-center gap-4 text-xs text-ink-secondary">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-ochre" />
+                  Revenue
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-forest" />
+                  Gross profit
+                </span>
+              </div>
+            </div>
+            <div className="h-[320px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
+                  <CartesianGrid stroke="rgba(31,27,22,0.07)" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fill: '#7B7266', fontSize: 11, fontFamily: 'JetBrains Mono' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fill: '#7B7266', fontSize: 11, fontFamily: 'JetBrains Mono' }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(v) => `₹${v}`}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#FDFBF7',
+                      borderColor: 'rgba(31,27,22,0.14)',
+                      borderRadius: 10,
+                      fontSize: 12,
+                      fontFamily: 'JetBrains Mono'
+                    }}
+                    formatter={(value: any, name: string) => [
+                      formatINR(Number(value)),
+                      name === 'sales' ? 'Revenue' : 'Gross profit'
+                    ]}
+                  />
+                  <Bar dataKey="sales" fill="#B45309" radius={[4, 4, 0, 0]} maxBarSize={26} />
+                  <Bar dataKey="profit" fill="#15803D" radius={[4, 4, 0, 0]} maxBarSize={26} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Right 1/3: Payment Mix + Top Products Ranked Lists */}
+          <div className="khata-card p-6 space-y-6">
+            <div>
+              <h3 className="text-sm font-medium text-ink-primary mb-3">{t('ana.paymentMix')}</h3>
+              <div className="space-y-3">
+                {overview.paymentBreakdown.map((row) => (
+                  <div key={row.mode} className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-ink-primary">
+                        {row.mode}{' '}
+                        <span className="text-ink-muted font-mono">({row.count})</span>
+                      </span>
+                      <span className="num font-medium">{formatINR(row.amount)}</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-khata-raised overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-ochre"
+                        style={{ width: `${Math.round((row.amount / maxPayment) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-khata-rule">
+              <h3 className="text-sm font-medium text-ink-primary mb-3">{t('ana.topProducts')}</h3>
+              <div className="divide-y divide-khata-rule">
+                {overview.topProducts.map((p) => (
+                  <div key={p.productName} className="py-2 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-ink-primary truncate">{p.productName}</span>
+                    <span className="shrink-0 font-mono text-ink-secondary">
+                      {p.quantity} · {formatINR(p.revenue)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : tab === 'gst' ? (
+        <div className="khata-card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead>
+                <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                  <th className="py-3 px-6 font-medium">{t('ana.gstSlab')}</th>
+                  <th className="py-3 px-4 font-medium text-right">{t('ana.taxableValue')}</th>
+                  <th className="py-3 px-4 font-medium text-right">{t('ana.cgst')}</th>
+                  <th className="py-3 px-4 font-medium text-right">{t('ana.sgst')}</th>
+                  <th className="py-3 px-4 font-medium text-right">{t('ana.totalTax')}</th>
+                  <th className="py-3 px-6 font-medium text-right">{t('ana.grossSales')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-khata-rule num">
+                {overview.gstSummary.map((slab) => (
+                  <tr key={slab.gstRate} className="hover:bg-khata-raised/35">
+                    <td className="py-3.5 px-6 font-medium">{slab.gstRate}% GST</td>
+                    <td className="py-3.5 px-4 text-right">{formatINR(slab.taxableValue, 2)}</td>
+                    <td className="py-3.5 px-4 text-right text-ink-secondary">
+                      {formatINR(slab.cgst, 2)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right text-ink-secondary">
+                      {formatINR(slab.sgst, 2)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right text-ochre-dark font-medium">
+                      {formatINR(slab.totalTax, 2)}
+                    </td>
+                    <td className="py-3.5 px-6 text-right font-medium">
+                      {formatINR(slab.grossValue, 2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="khata-card p-4 flex flex-wrap items-center justify-between gap-3">
+            <select
+              value={expCategoryFilter}
+              onChange={(e) => setExpCategoryFilter(e.target.value)}
+              className="khata-select h-9 text-xs"
+            >
+              <option value="All">{t('common.all')}</option>
+              {EXPENSE_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setAddExpenseOpen(true)}
+              className="btn-primary h-9 px-3.5 text-xs"
+            >
+              <Plus className="w-4 h-4" strokeWidth={1.75} />
+              <span>{t('ana.addExpense')}</span>
+            </button>
+          </div>
+
+          <div className="khata-card overflow-hidden">
+            <table className="w-full text-sm text-left">
+              <thead>
+                <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                  <th className="py-3 px-5 font-medium">Expense</th>
+                  <th className="py-3 px-4 font-medium">Category</th>
+                  <th className="py-3 px-4 font-medium">{t('common.date')}</th>
+                  <th className="py-3 px-4 font-medium text-right">{t('common.amount')}</th>
+                  <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-khata-rule">
+                {(expenseData?.expenses || []).map((exp) => (
+                  <tr key={exp._id} className="hover:bg-khata-raised/35">
+                    <td className="py-3 px-5">
+                      <div className="font-medium text-ink-primary">{exp.title}</div>
+                      {exp.note && <div className="text-xs text-ink-muted">{exp.note}</div>}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span className="px-2 py-0.5 rounded bg-khata-raised text-xs text-ink-secondary">
+                        {exp.category}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-xs text-ink-muted">{formatDate(exp.date)}</td>
+                    <td className="py-3 px-4 text-right num font-medium text-vermilion">
+                      {formatINR(exp.amount)}
+                    </td>
+                    <td className="py-3 px-5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => deleteExpenseMutation.mutate(exp._id)}
+                        className="btn-ghost h-8 px-2 text-ink-muted hover:text-vermilion"
+                        aria-label="Delete expense"
+                      >
+                        <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Add Expense Modal */}
+      <Modal
+        open={addExpenseOpen}
+        onClose={() => setAddExpenseOpen(false)}
+        title={t('ana.addExpense')}
+        maxWidth="max-w-md"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            addExpenseMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">Category</label>
+            <select
+              value={expForm.category}
+              onChange={(e) => setExpForm((f) => ({ ...f, category: e.target.value as ExpenseCategory }))}
+              className="khata-select w-full"
+            >
+              {EXPENSE_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">Title</label>
+            <input
+              type="text"
+              required
+              value={expForm.title}
+              onChange={(e) => setExpForm((f) => ({ ...f, title: e.target.value }))}
+              placeholder="Shop rent, power bill, helper wage"
+              className="khata-input"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-ink-secondary mb-1">{t('common.amount')} (₹)</label>
+              <input
+                type="number"
+                min={1}
+                step="0.01"
+                required
+                value={expForm.amount}
+                onChange={(e) => setExpForm((f) => ({ ...f, amount: e.target.value }))}
+                className="khata-input font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-ink-secondary mb-1">{t('common.date')}</label>
+              <input
+                type="date"
+                value={expForm.date}
+                onChange={(e) => setExpForm((f) => ({ ...f, date: e.target.value }))}
+                className="khata-input font-mono"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">{t('common.note')}</label>
+            <input
+              type="text"
+              value={expForm.note}
+              onChange={(e) => setExpForm((f) => ({ ...f, note: e.target.value }))}
+              className="khata-input"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setAddExpenseOpen(false)} className="btn-secondary">
+              {t('common.cancel')}
+            </button>
+            <button type="submit" disabled={addExpenseMutation.isPending} className="btn-primary">
+              {t('common.save')}
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};

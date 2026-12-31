@@ -1,250 +1,355 @@
 import React, { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '../lib/api';
-import { useLanguage } from '../context/LanguageContext';
-import { formatCurrency, formatDate, formatDateTime } from '../lib/utils';
-import { Modal } from '../components/Modal';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  BookOpen,
-  Send,
   Search,
-  History
+  UserPlus,
+  MessageSquare,
+  BookOpen,
+  IndianRupee,
+  PlusCircle,
+  Pencil,
+  Copy,
+  ExternalLink,
+  Check
 } from 'lucide-react';
+import type { AppLanguage, Customer, UdhaarEntry } from '@vyapaarflow/shared';
+import { api } from '../lib/api';
+import { formatDateTime, formatINR } from '../lib/format';
+import { useLanguage } from '../i18n/LanguageContext';
+import { Modal } from '../components/Modal';
 
 export const UdhaarPage: React.FC = () => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
-  const [isRepayModalOpen, setIsRepayModalOpen] = useState(false);
-  const [selectedCustomer, setSelectedCustomer] = useState<any>(null);
-  const [isLedgerModalOpen, setIsLedgerModalOpen] = useState(false);
-  const [ledgerCustomer, setLedgerCustomer] = useState<any>(null);
+  const [onlyPending, setOnlyPending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Repayment form
-  const [repayAmount, setRepayAmount] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState('CASH');
-  const [referenceNumber, setReferenceNumber] = useState('');
-  const [repayNotes, setRepayNotes] = useState('');
+  const [custModalOpen, setCustModalOpen] = useState(false);
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
+  const [custForm, setCustForm] = useState({
+    name: '',
+    mobile: '',
+    address: '',
+    creditLimit: 10000,
+    notes: ''
+  });
 
-  // Fetch summary metrics
-  const { data: summaryData } = useQuery({
+  const [payCustomer, setPayCustomer] = useState<Customer | null>(null);
+  const [payForm, setPayForm] = useState({
+    amount: '',
+    paymentMode: 'UPI' as 'CASH' | 'UPI' | 'CARD',
+    note: ''
+  });
+
+  const [creditCustomer, setCreditCustomer] = useState<Customer | null>(null);
+  const [creditForm, setCreditForm] = useState({ amount: '', note: '' });
+
+  const [ledgerCustomer, setLedgerCustomer] = useState<Customer | null>(null);
+
+  const [reminderState, setReminderState] = useState<{
+    customer: Customer | null;
+    lang: AppLanguage;
+    message: string;
+    whatsappUrl: string;
+  }>({ customer: null, lang: language, message: '', whatsappUrl: '' });
+  const [copied, setCopied] = useState(false);
+
+  const { data: summary } = useQuery({
     queryKey: ['udhaar-summary'],
-    queryFn: () => api.get('/udhaar/summary')
+    queryFn: async () => {
+      const res = await api.get('/udhaar/summary');
+      return res.data as {
+        totalReceivable: number;
+        pendingCustomersCount: number;
+        totalCustomers: number;
+        totalCollected30d: number;
+      };
+    }
   });
 
-  // Fetch customers with pending Udhaar
-  const { data: customersData, isLoading } = useQuery({
-    queryKey: ['customers-udhaar', search],
-    queryFn: () => api.get(`/customers?hasUdhaar=true&search=${encodeURIComponent(search)}`)
+  const { data: customers, isLoading } = useQuery({
+    queryKey: ['customers', search, onlyPending],
+    queryFn: async () => {
+      const res = await api.get(
+        `/customers?search=${encodeURIComponent(search)}&onlyWithUdhaar=${onlyPending}`
+      );
+      return res.data as Customer[];
+    }
   });
 
-  // Fetch single customer details with ledger entries
-  const { data: customerDetailsData } = useQuery({
+  const { data: ledgerData } = useQuery({
     queryKey: ['customer-ledger', ledgerCustomer?._id],
-    queryFn: () => api.get(`/customers/${ledgerCustomer?._id}`),
+    queryFn: async () => {
+      const res = await api.get(`/customers/${ledgerCustomer?._id}/ledger`);
+      return res.data as { customer: Customer; entries: UdhaarEntry[] };
+    },
     enabled: !!ledgerCustomer
   });
 
-  const summary = summaryData?.data || {};
-  const customers: any[] = customersData?.data?.customers || [];
-  const ledgerEntries: any[] = customerDetailsData?.data?.ledger || [];
-
-  // Mutation for recording repayment
-  const recordPaymentMutation = useMutation({
-    mutationFn: (payload: any) => api.post('/udhaar/payment', payload),
-    onSuccess: (res: any) => {
-      queryClient.invalidateQueries({ queryKey: ['udhaar-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['customers-udhaar'] });
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['customer-ledger'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
-      setIsRepayModalOpen(false);
-      setSelectedCustomer(null);
-      setRepayAmount('');
-      setReferenceNumber('');
-      setRepayNotes('');
-      alert(res.message);
-    },
-    onError: (err: any) => {
-      alert(`Failed to record payment: ${err.message}`);
-    }
-  });
-
-  const handleSendReminder = async (customerId: string) => {
-    try {
-      const res = await api.get(`/udhaar/reminder/${customerId}`);
-      if (res.data?.whatsappUrl) {
-        window.open(res.data.whatsappUrl, '_blank');
-      }
-    } catch (err: any) {
-      alert(`Could not generate reminder: ${err.message}`);
-    }
+  const invalidateAll = () => {
+    [
+      'customers',
+      'customers-list',
+      'customers-pending-dash',
+      'udhaar-summary',
+      'customer-ledger',
+      'analytics-overview'
+    ].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
   };
 
-  const handleRepaySubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedCustomer) return;
-    const amt = parseFloat(repayAmount);
-    if (!amt || amt <= 0) {
-      alert('Please enter a valid amount');
-      return;
-    }
+  const saveCustomerMutation = useMutation({
+    mutationFn: () => {
+      const payload = { ...custForm, creditLimit: Number(custForm.creditLimit) || 10000 };
+      return editingCustomer
+        ? api.put(`/customers/${editingCustomer._id}`, payload)
+        : api.post('/customers', payload);
+    },
+    onSuccess: () => {
+      setErrorMsg(null);
+      setCustModalOpen(false);
+      setEditingCustomer(null);
+      invalidateAll();
+    },
+    onError: (err: any) => setErrorMsg(err.message)
+  });
 
-    recordPaymentMutation.mutate({
-      customerId: selectedCustomer._id,
-      amount: amt,
-      paymentMethod,
-      referenceNumber,
-      notes: repayNotes
+  const paymentMutation = useMutation({
+    mutationFn: () =>
+      api.post('/udhaar/payment', {
+        customerId: payCustomer!._id,
+        amount: Number(payForm.amount),
+        paymentMode: payForm.paymentMode,
+        note: payForm.note
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setPayCustomer(null);
+      setPayForm({ amount: '', paymentMode: 'UPI', note: '' });
+      invalidateAll();
+    },
+    onError: (err: any) => setErrorMsg(err.message)
+  });
+
+  const creditMutation = useMutation({
+    mutationFn: () =>
+      api.post('/udhaar/credit', {
+        customerId: creditCustomer!._id,
+        amount: Number(creditForm.amount),
+        note: creditForm.note
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setCreditCustomer(null);
+      setCreditForm({ amount: '', note: '' });
+      invalidateAll();
+    },
+    onError: (err: any) => setErrorMsg(err.message)
+  });
+
+  const loadReminder = async (customer: Customer, lang: AppLanguage) => {
+    const res = await api.get(`/udhaar/reminder/${customer._id}?lang=${lang}`);
+    setCopied(false);
+    setReminderState({
+      customer,
+      lang,
+      message: res.data.message,
+      whatsappUrl: res.data.whatsappUrl
     });
   };
 
+  const openAddCustomer = () => {
+    setEditingCustomer(null);
+    setCustForm({ name: '', mobile: '', address: '', creditLimit: 10000, notes: '' });
+    setCustModalOpen(true);
+  };
+
+  const openEditCustomer = (c: Customer) => {
+    setEditingCustomer(c);
+    setCustForm({
+      name: c.name,
+      mobile: c.mobile,
+      address: c.address || '',
+      creditLimit: c.creditLimit,
+      notes: c.notes || ''
+    });
+    setCustModalOpen(true);
+  };
+
   return (
-    <div className="p-4 md:p-6 lg:p-8 max-w-7xl mx-auto space-y-5">
-      {/* Top Header */}
-      <div className="bg-surface border border-borderline rounded-xl p-6 shadow-card flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#D97706]/10 text-[#D97706] border border-[#D97706]/20">
-              <BookOpen className="w-3.5 h-3.5" />
-              Khata Ledger
-            </span>
-          </div>
-          <h1 className="text-2xl md:text-3xl font-extrabold text-[#142D4E] dark:text-white tracking-tight flex items-center gap-2">
-            <span>{t('udhaar.title')}</span>
+          <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
+            {t('udhaar.title')}
           </h1>
-          <p className="text-xs text-content-secondary mt-1">
-            Immutable customer credit ledger, running balances & 1-click WhatsApp payment reminders with UPI links.
-          </p>
+          <p className="text-sm text-ink-secondary mt-1">{t('udhaar.subtitle')}</p>
+        </div>
+        <button type="button" onClick={openAddCustomer} className="btn-primary">
+          <UserPlus className="w-4 h-4" strokeWidth={1.5} />
+          <span>{t('udhaar.addCustomer')}</span>
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div className="px-4 py-3 rounded-xl bg-vermilion-soft border border-vermilion/20 text-vermilion text-sm">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* 3 Compact Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="khata-card p-5">
+          <div className="text-xs text-ink-secondary">{t('udhaar.totalReceivable')}</div>
+          <div className="mt-2 text-[28px] leading-none font-medium num text-vermilion">
+            {formatINR(summary?.totalReceivable)}
+          </div>
+        </div>
+        <div className="khata-card p-5">
+          <div className="text-xs text-ink-secondary">{t('udhaar.pendingCustomers')}</div>
+          <div className="mt-2 text-[28px] leading-none font-medium num text-ink-primary">
+            {summary?.pendingCustomersCount ?? 0}
+          </div>
+        </div>
+        <div className="khata-card p-5">
+          <div className="text-xs text-ink-secondary">{t('udhaar.collected30d')}</div>
+          <div className="mt-2 text-[28px] leading-none font-medium num text-forest">
+            {formatINR(summary?.totalCollected30d)}
+          </div>
         </div>
       </div>
 
-      {/* KPI Cards Grid */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="bg-surface border border-borderline rounded-xl p-5 shadow-card hover:shadow-card-hover transition-shadow">
-          <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">{t('udhaar.totalOutstanding')}</span>
-          <div className="text-2xl md:text-3xl font-extrabold text-[#D97706] mt-1 tracking-tight">
-            {formatCurrency(summary.totalOutstanding || 0)}
-          </div>
-          <span className="text-[11px] text-content-secondary block mt-1">Net pending credit to collect</span>
+      {/* Controls */}
+      <div className="khata-card p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
+          <Search
+            className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
+            strokeWidth={1.5}
+          />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t('common.search')}
+            className="khata-input h-9 pl-9"
+          />
         </div>
-
-        <div className="bg-surface border border-borderline rounded-xl p-5 shadow-card hover:shadow-card-hover transition-shadow">
-          <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">{t('udhaar.debtorsCount')}</span>
-          <div className="text-2xl md:text-3xl font-extrabold text-[#142D4E] dark:text-white mt-1 tracking-tight">
-            {summary.debtorsCount || 0}
-          </div>
-          <span className="text-[11px] text-content-secondary block mt-1">Active customer accounts</span>
-        </div>
-
-        <div className="bg-surface border border-borderline rounded-xl p-5 shadow-card hover:shadow-card-hover transition-shadow">
-          <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">{t('udhaar.totalCredit')}</span>
-          <div className="text-2xl md:text-3xl font-extrabold text-[#256D85] dark:text-[#368AA5] mt-1 tracking-tight">
-            {formatCurrency(summary.totalCreditGiven || 0)}
-          </div>
-          <span className="text-[11px] text-content-secondary block mt-1">Cumulative credit granted</span>
-        </div>
-
-        <div className="bg-surface border border-borderline rounded-xl p-5 shadow-card hover:shadow-card-hover transition-shadow">
-          <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">{t('udhaar.totalCollected')}</span>
-          <div className="text-2xl md:text-3xl font-extrabold text-emerald-600 mt-1 tracking-tight">
-            {formatCurrency(summary.totalCollected || 0)}
-          </div>
-          <span className="text-[11px] text-content-secondary block mt-1">Total repayments received</span>
-        </div>
+        <label className="inline-flex items-center gap-2 text-sm text-ink-secondary cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={onlyPending}
+            onChange={(e) => setOnlyPending(e.target.checked)}
+            className="rounded border-khata-rule-strong accent-ochre w-4 h-4"
+          />
+          <span>{t('udhaar.onlyPending')}</span>
+        </label>
       </div>
 
-      {/* Search & Debtors List */}
-      <div className="bg-surface border border-borderline rounded-xl shadow-card overflow-hidden">
-        <div className="p-4 border-b border-borderline flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-content-muted absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Search customer by name or mobile..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-[#F5F7FA] dark:bg-slate-800 border border-borderline rounded-lg text-xs text-content-primary placeholder-content-muted focus:outline-none focus:ring-2 focus:ring-[#256D85]/30 focus:border-[#256D85] font-medium"
-            />
-          </div>
-        </div>
-
+      {/* Customer Khata Table */}
+      <div className="khata-card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left border-collapse">
+          <table className="w-full text-sm text-left">
             <thead>
-              <tr className="bg-slate-50 dark:bg-slate-800/50 text-content-secondary font-bold border-b border-borderline">
-                <th className="p-4">Customer Name & Code</th>
-                <th className="p-4 hidden sm:table-cell">Mobile</th>
-                <th className="p-4 text-right hidden md:table-cell">Total Purchases</th>
-                <th className="p-4 text-right">Pending Udhaar Due</th>
-                <th className="p-4 text-center">Actions</th>
+              <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                <th className="py-3 px-5 font-medium">{t('bill.customer')}</th>
+                <th className="py-3 px-4 font-medium text-right">{t('udhaar.totalPurchased')}</th>
+                <th className="py-3 px-4 font-medium text-right">{t('udhaar.balance')}</th>
+                <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-borderline">
+            <tbody className="divide-y divide-khata-rule">
               {isLoading ? (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-content-muted">
-                    Loading Udhaar records...
+                  <td colSpan={4} className="py-10 text-center text-ink-muted">
+                    {t('common.loading')}
                   </td>
                 </tr>
-              ) : customers.length === 0 ? (
+              ) : (customers || []).length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-content-muted">
-                    No customers with outstanding credit balance. Great job!
+                  <td colSpan={4} className="py-10 text-center text-ink-muted">
+                    {t('common.empty')}
                   </td>
                 </tr>
               ) : (
-                customers.map((c) => (
-                  <tr key={c._id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                    <td className="p-4">
-                      <div className="font-bold text-content-primary text-sm">{c.name}</div>
-                      <div className="text-[11px] text-content-secondary font-mono flex items-center gap-2">
-                        <span>{c.customerCode}</span>
-                        <span className="sm:hidden text-content-primary font-sans">{c.mobile}</span>
+                (customers || []).map((c) => (
+                  <tr key={c._id} className="hover:bg-khata-raised/35 transition-colors">
+                    <td className="py-3.5 px-5">
+                      <div className="font-medium text-ink-primary">{c.name}</div>
+                      <div className="text-xs text-ink-muted font-mono mt-0.5">
+                        {c.mobile}
+                        {c.address ? ` · ${c.address}` : ''}
                       </div>
                     </td>
-                    <td className="p-4 font-semibold text-content-secondary hidden sm:table-cell">{c.mobile}</td>
-                    <td className="p-4 text-right font-medium text-content-secondary hidden md:table-cell">
-                      {formatCurrency(c.totalPurchases)}
+                    <td className="py-3.5 px-4 text-right num text-ink-secondary">
+                      {formatINR(c.totalPurchased)}
                     </td>
-                    <td className="p-4 text-right font-extrabold text-[#D97706] text-sm">
-                      {formatCurrency(c.currentBalance)}
+                    <td className="py-3.5 px-4 text-right">
+                      {c.udhaarBalance > 0 ? (
+                        <span className="inline-flex px-2.5 py-0.5 rounded-md bg-vermilion-soft text-vermilion num font-medium">
+                          {formatINR(c.udhaarBalance)}
+                        </span>
+                      ) : (
+                        <span className="inline-flex px-2.5 py-0.5 rounded-md bg-forest-soft text-forest text-xs">
+                          {t('udhaar.settled')}
+                        </span>
+                      )}
                     </td>
-                    <td className="p-4 text-center">
-                      <div className="flex items-center justify-center gap-2">
-                        {/* Record Repayment Button (Amber CTA) */}
+                    <td className="py-3.5 px-5 text-right">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {c.udhaarBalance > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayCustomer(c);
+                                setPayForm({
+                                  amount: String(c.udhaarBalance),
+                                  paymentMode: 'UPI',
+                                  note: ''
+                                });
+                              }}
+                              className="btn-primary h-8 px-2.5 text-xs"
+                            >
+                              <IndianRupee className="w-3.5 h-3.5" strokeWidth={1.5} />
+                              <span>{t('udhaar.receivePayment')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => loadReminder(c, language)}
+                              className="btn-secondary h-8 px-2.5 text-xs text-forest border-forest/25"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
+                              <span>{t('udhaar.whatsapp')}</span>
+                            </button>
+                          </>
+                        )}
                         <button
+                          type="button"
                           onClick={() => {
-                            setSelectedCustomer(c);
-                            setRepayAmount(c.currentBalance.toString());
-                            setIsRepayModalOpen(true);
+                            setCreditCustomer(c);
+                            setCreditForm({ amount: '', note: '' });
                           }}
-                          className="px-3 py-1.5 bg-[#D97706] hover:bg-[#B45309] text-white font-bold rounded-lg text-xs shadow-sm transition-colors"
+                          className="btn-secondary h-8 px-2.5 text-xs"
                         >
-                          Collect ₹
+                          <PlusCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          <span>{t('udhaar.addCredit')}</span>
                         </button>
-
-                        {/* WhatsApp Reminder Button (Success Green) */}
                         <button
-                          onClick={() => handleSendReminder(c._id)}
-                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs shadow-sm flex items-center gap-1.5 transition-colors"
-                          title="Send pre-filled WhatsApp reminder with UPI payment link"
+                          type="button"
+                          onClick={() => setLedgerCustomer(c)}
+                          className="btn-ghost h-8 px-2.5 text-xs"
                         >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>WhatsApp</span>
+                          <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          <span>{t('udhaar.viewLedger')}</span>
                         </button>
-
-                        {/* Ledger View Button (Outline) */}
                         <button
-                          onClick={() => {
-                            setLedgerCustomer(c);
-                            setIsLedgerModalOpen(true);
-                          }}
-                          className="p-1.5 bg-[#F5F7FA] dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-content-secondary rounded-lg border border-borderline transition-colors"
-                          title="View Ledger Statement"
+                          type="button"
+                          onClick={() => openEditCustomer(c)}
+                          className="btn-ghost h-8 px-2"
+                          title={t('common.edit')}
                         >
-                          <History className="w-4 h-4" />
+                          <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
                         </button>
                       </div>
                     </td>
@@ -256,166 +361,302 @@ export const UdhaarPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Record Repayment Modal */}
+      {/* Add / Edit Customer Modal */}
       <Modal
-        isOpen={isRepayModalOpen}
-        onClose={() => setIsRepayModalOpen(false)}
-        title={`Record Udhaar Repayment: ${selectedCustomer?.name}`}
+        open={custModalOpen}
+        onClose={() => setCustModalOpen(false)}
+        title={editingCustomer ? `${t('common.edit')} — ${editingCustomer.name}` : t('udhaar.addCustomer')}
         maxWidth="max-w-md"
       >
-        <form onSubmit={handleRepaySubmit} className="space-y-4 text-xs">
-          <div className="p-4 bg-[#F5F7FA] dark:bg-slate-800 rounded-lg border border-borderline flex items-center justify-between">
-            <div>
-              <span className="text-content-secondary text-xs block">Outstanding Due:</span>
-              <span className="text-xl font-extrabold text-[#D97706]">
-                {formatCurrency(selectedCustomer?.currentBalance || 0)}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setRepayAmount(selectedCustomer?.currentBalance.toString() || '')}
-              className="text-xs bg-surface text-content-primary hover:bg-slate-100 font-bold px-3 py-1.5 rounded-lg border border-borderline"
-            >
-              Pay Full Amount
-            </button>
-          </div>
-
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveCustomerMutation.mutate();
+          }}
+          className="space-y-4"
+        >
           <div>
-            <label className="font-bold text-content-secondary block mb-1">Repayment Amount (₹) *</label>
+            <label className="block text-xs text-ink-secondary mb-1">Customer name</label>
+            <input
+              type="text"
+              required
+              value={custForm.name}
+              onChange={(e) => setCustForm((f) => ({ ...f, name: e.target.value }))}
+              className="khata-input"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">WhatsApp / Mobile number</label>
+            <input
+              type="tel"
+              required
+              value={custForm.mobile}
+              onChange={(e) => setCustForm((f) => ({ ...f, mobile: e.target.value }))}
+              className="khata-input font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">Address</label>
+            <input
+              type="text"
+              value={custForm.address}
+              onChange={(e) => setCustForm((f) => ({ ...f, address: e.target.value }))}
+              className="khata-input"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">Credit limit (₹)</label>
             <input
               type="number"
-              step="any"
-              required
-              value={repayAmount}
-              onChange={(e) => setRepayAmount(e.target.value)}
-              className="vf-input text-base font-bold"
-              placeholder="Enter amount"
+              min={0}
+              value={custForm.creditLimit}
+              onChange={(e) => setCustForm((f) => ({ ...f, creditLimit: Number(e.target.value) }))}
+              className="khata-input font-mono"
             />
           </div>
-
           <div>
-            <label className="font-bold text-content-secondary block mb-1">Payment Method</label>
-            <select
-              value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value)}
-              className="vf-input"
-            >
-              <option value="CASH">Cash</option>
-              <option value="UPI">UPI</option>
-              <option value="CARD">Card</option>
-              <option value="BANK_TRANSFER">Bank Transfer / NEFT</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="font-bold text-content-secondary block mb-1">Reference / UTR Number</label>
+            <label className="block text-xs text-ink-secondary mb-1">{t('common.note')}</label>
             <input
               type="text"
-              value={referenceNumber}
-              onChange={(e) => setReferenceNumber(e.target.value)}
-              className="vf-input"
-              placeholder="e.g. UPI Ref / Cheque No."
+              value={custForm.notes}
+              onChange={(e) => setCustForm((f) => ({ ...f, notes: e.target.value }))}
+              className="khata-input"
             />
           </div>
-
-          <div>
-            <label className="font-bold text-content-secondary block mb-1">Notes</label>
-            <input
-              type="text"
-              value={repayNotes}
-              onChange={(e) => setRepayNotes(e.target.value)}
-              className="vf-input"
-              placeholder="Optional notes"
-            />
-          </div>
-
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setIsRepayModalOpen(false)}
-              className="vf-btn-outline"
-            >
-              Cancel
+            <button type="button" onClick={() => setCustModalOpen(false)} className="btn-secondary">
+              {t('common.cancel')}
             </button>
-            <button
-              type="submit"
-              disabled={recordPaymentMutation.isPending}
-              className="vf-btn-primary"
-            >
-              {recordPaymentMutation.isPending ? 'Saving...' : 'Confirm Repayment'}
+            <button type="submit" disabled={saveCustomerMutation.isPending} className="btn-primary">
+              {t('common.save')}
             </button>
           </div>
         </form>
       </Modal>
 
-      {/* Ledger History Modal */}
+      {/* Receive Payment Modal */}
       <Modal
-        isOpen={isLedgerModalOpen}
-        onClose={() => setIsLedgerModalOpen(false)}
-        title={`Customer Ledger Statement: ${ledgerCustomer?.name}`}
-        maxWidth="max-w-2xl"
+        open={!!payCustomer}
+        onClose={() => setPayCustomer(null)}
+        title={t('udhaar.receivePayment')}
+        subtitle={
+          payCustomer
+            ? `${payCustomer.name} — Pending: ${formatINR(payCustomer.udhaarBalance)}`
+            : ''
+        }
+        maxWidth="max-w-md"
       >
-        <div className="space-y-4 text-xs">
-          <div className="flex justify-between items-center p-3 bg-[#F5F7FA] dark:bg-slate-800 rounded-lg border border-borderline">
-            <div>
-              <span className="text-content-secondary block">Customer Code:</span>
-              <span className="font-mono font-bold text-content-primary">{ledgerCustomer?.customerCode}</span>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            paymentMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">{t('common.amount')} (₹)</label>
+            <input
+              type="number"
+              min={1}
+              max={payCustomer?.udhaarBalance}
+              step="0.01"
+              required
+              value={payForm.amount}
+              onChange={(e) => setPayForm((f) => ({ ...f, amount: e.target.value }))}
+              className="khata-input font-mono text-base"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">{t('bill.paymentMode')}</label>
+            <div className="grid grid-cols-3 gap-2">
+              {(['CASH', 'UPI', 'CARD'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setPayForm((f) => ({ ...f, paymentMode: mode }))}
+                  className={`h-10 rounded-lg text-xs font-medium border transition-colors ${
+                    payForm.paymentMode === mode
+                      ? 'bg-ochre text-white border-ochre'
+                      : 'bg-khata-raised border-khata-rule text-ink-secondary'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
             </div>
-            <div>
-              <span className="text-content-secondary block">Current Due:</span>
-              <span className="font-bold text-[#D97706] text-sm">
-                {formatCurrency(ledgerCustomer?.currentBalance || 0)}
-              </span>
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">{t('common.note')}</label>
+            <input
+              type="text"
+              value={payForm.note}
+              onChange={(e) => setPayForm((f) => ({ ...f, note: e.target.value }))}
+              placeholder="GPay ref, cash at counter"
+              className="khata-input"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setPayCustomer(null)} className="btn-secondary">
+              {t('common.cancel')}
+            </button>
+            <button type="submit" disabled={paymentMutation.isPending} className="btn-primary">
+              {t('common.save')}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Manual Credit Modal */}
+      <Modal
+        open={!!creditCustomer}
+        onClose={() => setCreditCustomer(null)}
+        title={t('udhaar.addCredit')}
+        subtitle={creditCustomer?.name}
+        maxWidth="max-w-md"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            creditMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">{t('common.amount')} (₹)</label>
+            <input
+              type="number"
+              min={1}
+              step="0.01"
+              required
+              value={creditForm.amount}
+              onChange={(e) => setCreditForm((f) => ({ ...f, amount: e.target.value }))}
+              className="khata-input font-mono text-base"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">{t('common.note')}</label>
+            <input
+              type="text"
+              value={creditForm.note}
+              onChange={(e) => setCreditForm((f) => ({ ...f, note: e.target.value }))}
+              placeholder="Opening balance or counter items"
+              className="khata-input"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setCreditCustomer(null)} className="btn-secondary">
+              {t('common.cancel')}
+            </button>
+            <button type="submit" disabled={creditMutation.isPending} className="btn-primary">
+              {t('common.save')}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Customer Khata Ledger Modal */}
+      <Modal
+        open={!!ledgerCustomer}
+        onClose={() => setLedgerCustomer(null)}
+        title={ledgerCustomer ? `${ledgerCustomer.name} — ${t('udhaar.viewLedger')}` : ''}
+        subtitle={
+          ledgerData?.customer
+            ? `Current balance: ${formatINR(ledgerData.customer.udhaarBalance)}`
+            : ''
+        }
+        maxWidth="max-w-xl"
+      >
+        <div className="divide-y divide-khata-rule">
+          {(ledgerData?.entries || []).map((entry) => (
+            <div key={entry._id} className="py-3 flex items-center justify-between gap-4 text-sm">
+              <div>
+                <div className="font-medium text-ink-primary">
+                  {entry.type === 'CREDIT' ? 'Credit given' : 'Payment received'}
+                  {entry.paymentMode ? ` (${entry.paymentMode})` : ''}
+                </div>
+                <div className="text-xs text-ink-muted">
+                  {entry.note || entry.invoiceNumber} · {formatDateTime(entry.createdAt)}
+                </div>
+              </div>
+              <div className="text-right font-mono">
+                <div className={entry.type === 'CREDIT' ? 'text-vermilion' : 'text-forest'}>
+                  {entry.type === 'CREDIT' ? '+' : '-'}
+                  {formatINR(entry.amount)}
+                </div>
+                <div className="text-xs text-ink-muted">Bal {formatINR(entry.balanceAfter)}</div>
+              </div>
+            </div>
+          ))}
+          {(ledgerData?.entries || []).length === 0 && (
+            <div className="py-8 text-center text-sm text-ink-muted">{t('common.empty')}</div>
+          )}
+        </div>
+      </Modal>
+
+      {/* WhatsApp Payment Reminder Modal (EN / HI / MR) */}
+      <Modal
+        open={!!reminderState.customer}
+        onClose={() => setReminderState((r) => ({ ...r, customer: null }))}
+        title={t('udhaar.reminderTitle')}
+        subtitle={
+          reminderState.customer
+            ? `${reminderState.customer.name} · ${reminderState.customer.mobile}`
+            : ''
+        }
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-ink-secondary">Message language</span>
+            <div className="inline-flex p-0.5 rounded-lg bg-khata-raised border border-khata-rule">
+              {(['en', 'hi', 'mr'] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() =>
+                    reminderState.customer && loadReminder(reminderState.customer, code)
+                  }
+                  className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors ${
+                    reminderState.lang === code
+                      ? 'bg-khata-card text-ink-primary shadow-khata'
+                      : 'text-ink-secondary'
+                  }`}
+                >
+                  {code === 'en' ? 'EN' : code === 'hi' ? 'हिन्दी' : 'मराठी'}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="overflow-x-auto max-h-72">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-800/50 text-content-secondary font-bold border-b border-borderline">
-                  <th className="p-2.5">Date & Time</th>
-                  <th className="p-2.5">Type</th>
-                  <th className="p-2.5 text-right">Amount</th>
-                  <th className="p-2.5 text-right">Balance After</th>
-                  <th className="p-2.5">Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-borderline">
-                {ledgerEntries.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="p-4 text-center text-content-muted">
-                      No ledger transactions recorded yet.
-                    </td>
-                  </tr>
-                ) : (
-                  ledgerEntries.map((entry) => (
-                    <tr key={entry._id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="p-2.5 text-content-secondary">{formatDateTime(entry.createdAt)}</td>
-                      <td className="p-2.5 font-bold">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded text-[10px] ${
-                            entry.type === 'CREDIT_GIVEN'
-                              ? 'bg-amber-50 dark:bg-amber-950/40 text-[#D97706]'
-                              : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600'
-                          }`}
-                        >
-                          {entry.type === 'CREDIT_GIVEN' ? 'Udhaar Added' : 'Payment Received'}
-                        </span>
-                      </td>
-                      <td className={`p-2.5 text-right font-bold ${entry.type === 'CREDIT_GIVEN' ? 'text-[#D97706]' : 'text-emerald-600'}`}>
-                        {entry.type === 'CREDIT_GIVEN' ? `+₹${entry.amount}` : `-₹${entry.amount}`}
-                      </td>
-                      <td className="p-2.5 text-right font-bold text-content-primary">
-                        {formatCurrency(entry.balanceAfter)}
-                      </td>
-                      <td className="p-2.5 text-content-secondary truncate max-w-[150px]">
-                        {entry.invoiceNumber ? `Bill #${entry.invoiceNumber}` : entry.paymentMethod || '—'}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+          <div className="p-4 rounded-xl bg-khata-raised/70 border border-khata-rule whitespace-pre-wrap text-sm leading-relaxed text-ink-primary">
+            {reminderState.message}
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(reminderState.message);
+                setCopied(true);
+              }}
+              className="btn-secondary"
+            >
+              {copied ? (
+                <Check className="w-4 h-4 text-forest" strokeWidth={1.5} />
+              ) : (
+                <Copy className="w-4 h-4" strokeWidth={1.5} />
+              )}
+              <span>{copied ? t('udhaar.copied') : t('udhaar.copyMessage')}</span>
+            </button>
+            <a
+              href={reminderState.whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-primary bg-forest hover:bg-[#166534]"
+            >
+              <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
+              <span>{t('udhaar.openWhatsApp')}</span>
+            </a>
           </div>
         </div>
       </Modal>

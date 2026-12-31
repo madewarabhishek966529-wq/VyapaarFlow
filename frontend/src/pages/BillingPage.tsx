@@ -1,0 +1,834 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+  Search,
+  ScanBarcode,
+  Plus,
+  Minus,
+  Trash2,
+  UserPlus,
+  ReceiptText,
+  RotateCcw
+} from 'lucide-react';
+import {
+  calculateBillTotals,
+  type Customer,
+  type PaymentMode,
+  type Product,
+  type Sale,
+  type StoreProfile
+} from '@vyapaarflow/shared';
+import { api } from '../lib/api';
+import { formatDateTime, formatINR } from '../lib/format';
+import { useLanguage } from '../i18n/LanguageContext';
+import { useStore } from '../context/StoreContext';
+import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
+import { ReceiptModal } from '../components/ReceiptModal';
+import { Modal } from '../components/Modal';
+
+interface CartRow {
+  product: Product;
+  quantity: number;
+  discountPercent: number;
+}
+
+export const BillingPage: React.FC = () => {
+  const { t } = useLanguage();
+  const { store } = useStore();
+  const queryClient = useQueryClient();
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const [tab, setTab] = useState<'pos' | 'history'>('pos');
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('All');
+  const [historySearch, setHistorySearch] = useState('');
+
+  const [cart, setCart] = useState<CartRow[]>([]);
+  const [billDiscountPercent, setBillDiscountPercent] = useState(0);
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>('CASH');
+  const [cashReceived, setCashReceived] = useState('');
+  const [splitPaidAmount, setSplitPaidAmount] = useState('');
+  const [customerId, setCustomerId] = useState('');
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [newCustomerOpen, setNewCustomerOpen] = useState(false);
+  const [newCust, setNewCust] = useState({ name: '', mobile: '', address: '' });
+
+  const [receiptState, setReceiptState] = useState<{
+    open: boolean;
+    sale: Sale | null;
+    store: StoreProfile | null;
+    receiptText: string;
+    upiLink: string;
+  }>({ open: false, sale: null, store: null, receiptText: '', upiLink: '' });
+
+  useEffect(() => {
+    if (tab === 'pos') searchRef.current?.focus();
+  }, [tab]);
+
+  const { data: prodData } = useQuery({
+    queryKey: ['products-catalog'],
+    queryFn: async () => {
+      const res = await api.get('/products');
+      return res.data.products as Product[];
+    }
+  });
+
+  const { data: customers } = useQuery({
+    queryKey: ['customers-list'],
+    queryFn: async () => {
+      const res = await api.get('/customers');
+      return res.data as Customer[];
+    }
+  });
+
+  const { data: salesHistory } = useQuery({
+    queryKey: ['sales-history', historySearch],
+    queryFn: async () => {
+      const res = await api.get(`/sales?search=${encodeURIComponent(historySearch)}`);
+      return res.data as Sale[];
+    },
+    enabled: tab === 'history'
+  });
+
+  const products = prodData || [];
+  const categories = useMemo(
+    () => ['All', ...Array.from(new Set(products.map((p) => p.category)))],
+    [products]
+  );
+
+  const visibleProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return products.filter((p) => {
+      if (category !== 'All' && p.category !== category) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        (p.barcode || '').toLowerCase().includes(q)
+      );
+    });
+  }, [products, category, search]);
+
+  const calculated = useMemo(
+    () =>
+      calculateBillTotals(
+        cart.map((row) => ({
+          productId: row.product._id,
+          productName: row.product.name,
+          sku: row.product.sku,
+          unit: row.product.unit,
+          quantity: row.quantity,
+          costPrice: row.product.costPrice,
+          unitPrice: row.product.sellingPrice,
+          mrp: row.product.mrp,
+          discountPercent: row.discountPercent,
+          gstRate: row.product.gstRate
+        })),
+        billDiscountPercent
+      ),
+    [cart, billDiscountPercent]
+  );
+
+  const addProductToCart = (product: Product) => {
+    setFeedback(null);
+    if (product.stock <= 0) {
+      setFeedback(`${product.name} is out of stock`);
+      return;
+    }
+    setCart((prev) => {
+      const existing = prev.find((r) => r.product._id === product._id);
+      if (existing) {
+        if (existing.quantity >= product.stock) {
+          setFeedback(`Only ${product.stock} ${product.unit} available for ${product.name}`);
+          return prev;
+        }
+        return prev.map((r) =>
+          r.product._id === product._id ? { ...r, quantity: r.quantity + 1 } : r
+        );
+      }
+      return [...prev, { product, quantity: 1, discountPercent: 0 }];
+    });
+  };
+
+  const updateQty = (productId: string, delta: number) => {
+    setFeedback(null);
+    setCart((prev) =>
+      prev
+        .map((row) => {
+          if (row.product._id !== productId) return row;
+          const next = row.quantity + delta;
+          if (next > row.product.stock) {
+            setFeedback(`Max shelf stock reached (${row.product.stock} ${row.product.unit})`);
+            return row;
+          }
+          return { ...row, quantity: next };
+        })
+        .filter((row) => row.quantity > 0)
+    );
+  };
+
+  const handleBarcodeDetected = async (code: string) => {
+    try {
+      const local = products.find(
+        (p) => p.barcode === code || p.sku.toLowerCase() === code.toLowerCase()
+      );
+      if (local) {
+        addProductToCart(local);
+        return;
+      }
+      const res = await api.get(`/products/barcode/${encodeURIComponent(code)}`);
+      if (res.data) addProductToCart(res.data);
+    } catch (err: any) {
+      setFeedback(err.message || `No product matched code ${code}`);
+    }
+  };
+
+  const createCustomerMutation = useMutation({
+    mutationFn: () => api.post('/customers', { ...newCust, creditLimit: 10000 }),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['customers-list'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      setCustomerId(res.data._id);
+      setNewCust({ name: '', mobile: '', address: '' });
+      setNewCustomerOpen(false);
+    },
+    onError: (err: any) => setFeedback(err.message)
+  });
+
+  const createSaleMutation = useMutation({
+    mutationFn: () => {
+      const paidNow =
+        paymentMode === 'SPLIT'
+          ? Math.max(0, Math.min(calculated.grandTotal, Number(splitPaidAmount) || 0))
+          : paymentMode === 'UDHAAR'
+            ? 0
+            : calculated.grandTotal;
+      return api.post('/sales', {
+        items: cart.map((r) => ({
+          productId: r.product._id,
+          quantity: r.quantity,
+          discountPercent: r.discountPercent
+        })),
+        billDiscountPercent,
+        paymentMode,
+        paidAmount: paidNow,
+        customerId: customerId || undefined
+      });
+    },
+    onSuccess: (res) => {
+      setCart([]);
+      setBillDiscountPercent(0);
+      setCashReceived('');
+      setSplitPaidAmount('');
+      setFeedback(null);
+      [
+        'products-catalog',
+        'products-alerts',
+        'products-inventory',
+        'analytics-overview',
+        'sales-history',
+        'customers-list',
+        'customers-pending-dash',
+        'udhaar-summary'
+      ].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+
+      setReceiptState({
+        open: true,
+        sale: res.data.sale,
+        store: res.data.store,
+        receiptText: res.data.receiptText,
+        upiLink: res.data.upiLink
+      });
+    },
+    onError: (err: any) => setFeedback(err.message)
+  });
+
+  const returnSaleMutation = useMutation({
+    mutationFn: (saleId: string) => api.post(`/sales/${saleId}/return`),
+    onSuccess: () => {
+      [
+        'sales-history',
+        'products-catalog',
+        'products-alerts',
+        'products-inventory',
+        'analytics-overview',
+        'customers-list',
+        'udhaar-summary'
+      ].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+    },
+    onError: (err: any) => setFeedback(err.message)
+  });
+
+  const openReceipt = async (saleId: string) => {
+    const res = await api.get(`/sales/${saleId}/receipt`);
+    setReceiptState({
+      open: true,
+      sale: res.data.sale,
+      store: res.data.store,
+      receiptText: res.data.receiptText,
+      upiLink: res.data.upiLink
+    });
+  };
+
+  const liveUpiLink =
+    store?.upiId && calculated.grandTotal > 0
+      ? `upi://pay?pa=${encodeURIComponent(store.upiId)}&pn=${encodeURIComponent(
+          store.upiName || store.name
+        )}&am=${calculated.grandTotal.toFixed(2)}&cu=INR`
+      : '';
+
+  const splitPaidNum = Math.max(0, Math.min(calculated.grandTotal, Number(splitPaidAmount) || 0));
+  const splitUdhaarNum = Math.max(0, calculated.grandTotal - splitPaidNum);
+  const needsCustomer =
+    paymentMode === 'UDHAAR' || (paymentMode === 'SPLIT' && splitUdhaarNum > 0);
+  const cashChange = Math.max(0, (Number(cashReceived) || 0) - calculated.grandTotal);
+
+  const paymentOptions: { id: PaymentMode; label: string }[] = [
+    { id: 'CASH', label: t('common.cash') },
+    { id: 'UPI', label: t('common.upi') },
+    { id: 'CARD', label: t('common.card') },
+    { id: 'UDHAAR', label: t('common.udhaar') },
+    { id: 'SPLIT', label: t('common.split') }
+  ];
+
+  return (
+    <div className="space-y-5">
+      {/* Header & Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
+          {t('bill.title')}
+        </h1>
+        <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
+          <button
+            type="button"
+            onClick={() => setTab('pos')}
+            className={`h-8 px-4 rounded-md text-xs font-medium transition-colors ${
+              tab === 'pos' ? 'bg-khata-card text-ink-primary shadow-khata' : 'text-ink-secondary'
+            }`}
+          >
+            {t('bill.tabPos')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('history')}
+            className={`h-8 px-4 rounded-md text-xs font-medium transition-colors ${
+              tab === 'history'
+                ? 'bg-khata-card text-ink-primary shadow-khata'
+                : 'text-ink-secondary'
+            }`}
+          >
+            {t('bill.tabHistory')}
+          </button>
+        </div>
+      </div>
+
+      {feedback && (
+        <div className="px-4 py-3 rounded-xl bg-vermilion-soft border border-vermilion/20 text-vermilion text-sm">
+          {feedback}
+        </div>
+      )}
+
+      {tab === 'pos' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left 7 cols: Fast Counter Product Picker */}
+          <div className="lg:col-span-7 space-y-4">
+            <div className="flex flex-wrap gap-2.5">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search
+                  className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
+                  strokeWidth={1.5}
+                />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && search.trim()) {
+                      const exact = products.find(
+                        (p) =>
+                          p.barcode === search.trim() ||
+                          p.sku.toLowerCase() === search.trim().toLowerCase()
+                      );
+                      if (exact) {
+                        addProductToCart(exact);
+                        setSearch('');
+                      } else if (visibleProducts.length === 1) {
+                        addProductToCart(visibleProducts[0]);
+                        setSearch('');
+                      }
+                    }
+                  }}
+                  placeholder={t('bill.searchPlaceholder')}
+                  className="khata-input pl-9 h-11"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="btn-secondary h-11 px-4"
+              >
+                <ScanBarcode className="w-4 h-4" strokeWidth={1.5} />
+                <span>{t('bill.scanBarcode')}</span>
+              </button>
+            </div>
+
+            {/* Category Pills */}
+            <div className="flex flex-wrap gap-1.5">
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategory(cat)}
+                  className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors ${
+                    category === cat
+                      ? 'bg-ink-primary text-khata-card'
+                      : 'bg-khata-card border border-khata-rule text-ink-secondary hover:bg-khata-raised'
+                  }`}
+                >
+                  {cat === 'All' ? t('common.all') : cat}
+                </button>
+              ))}
+            </div>
+
+            {/* Tactile Counter Product Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {visibleProducts.map((product) => {
+                const inCart = cart.find((c) => c.product._id === product._id);
+                const isOut = product.stock <= 0;
+                const isLow = product.stock > 0 && product.stock <= product.minStock;
+                return (
+                  <button
+                    key={product._id}
+                    type="button"
+                    disabled={isOut}
+                    onClick={() => addProductToCart(product)}
+                    className={`khata-card p-4 text-left flex flex-col justify-between gap-2.5 transition-colors active:scale-[0.99] ${
+                      isOut
+                        ? 'opacity-55 cursor-not-allowed'
+                        : inCart
+                          ? 'border-ochre bg-ochre-soft/35'
+                          : 'hover:border-khata-rule-strong'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-ink-primary leading-snug">
+                          {product.name}
+                        </div>
+                        <div className="text-[11px] font-mono text-ink-muted mt-0.5">
+                          {product.sku} · GST {product.gstRate}%
+                        </div>
+                      </div>
+                      {inCart && (
+                        <span className="shrink-0 px-2 h-6 rounded-md bg-ochre text-white font-mono text-xs flex items-center">
+                          {inCart.quantity}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between pt-2 border-t border-khata-rule">
+                      <div className="num text-base font-medium text-ink-primary">
+                        {formatINR(product.sellingPrice)}
+                        <span className="text-[11px] text-ink-muted font-sans font-normal">
+                          {' '}
+                          / {product.unit}
+                        </span>
+                      </div>
+                      <span
+                        className={`text-xs font-mono ${
+                          isOut
+                            ? 'text-vermilion'
+                            : isLow
+                              ? 'text-ochre-dark'
+                              : 'text-ink-muted'
+                        }`}
+                      >
+                        {isOut ? t('bill.outBadge') : `${product.stock} ${product.unit}`}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right 5 cols: Warm Khata Paper Bill Ledger */}
+          <div className="lg:col-span-5 khata-card border-t-2 border-t-ochre p-5 space-y-4 lg:sticky lg:top-[76px]">
+            <div className="flex items-center justify-between pb-3 border-b border-khata-rule">
+              <h2 className="text-base font-medium text-ink-primary">{t('bill.cartTitle')}</h2>
+              <span className="font-mono text-xs text-ink-muted">
+                {cart.reduce((s, r) => s + r.quantity, 0)} items
+              </span>
+            </div>
+
+            {/* Customer Selection */}
+            <div className="flex gap-2">
+              <select
+                value={customerId}
+                onChange={(e) => setCustomerId(e.target.value)}
+                className="khata-select flex-1"
+                aria-label={t('bill.customer')}
+              >
+                <option value="">{t('bill.walkIn')}</option>
+                {(customers || []).map((c) => (
+                  <option key={c._id} value={c._id}>
+                    {c.name} ({c.mobile})
+                    {c.udhaarBalance > 0 ? ` — Due ${formatINR(c.udhaarBalance)}` : ''}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setNewCustomerOpen(true)}
+                className="btn-secondary px-3 shrink-0"
+                title={t('bill.addCustomer')}
+              >
+                <UserPlus className="w-4 h-4" strokeWidth={1.5} />
+              </button>
+            </div>
+
+            {/* Cart Items */}
+            {cart.length === 0 ? (
+              <div className="py-10 text-center text-sm text-ink-muted border border-dashed border-khata-rule-strong rounded-xl px-4">
+                {t('bill.emptyCart')}
+              </div>
+            ) : (
+              <div className="divide-y divide-khata-rule max-h-[260px] overflow-y-auto pr-1">
+                {cart.map((row) => (
+                  <div key={row.product._id} className="py-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm text-ink-primary truncate">{row.product.name}</div>
+                      <div className="text-xs font-mono text-ink-muted">
+                        {formatINR(row.product.sellingPrice)} × {row.quantity} {row.product.unit}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => updateQty(row.product._id, -1)}
+                        className="w-8 h-8 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
+                        aria-label="Decrease quantity"
+                      >
+                        <Minus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                      <span className="w-7 text-center font-mono text-sm">{row.quantity}</span>
+                      <button
+                        type="button"
+                        onClick={() => updateQty(row.product._id, 1)}
+                        className="w-8 h-8 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
+                        aria-label="Increase quantity"
+                      >
+                        <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCart((prev) => prev.filter((c) => c.product._id !== row.product._id))
+                        }
+                        className="w-8 h-8 rounded-lg text-ink-muted hover:text-vermilion hover:bg-vermilion-soft flex items-center justify-center ml-1"
+                        aria-label="Remove item"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Discount & Ruled Totals */}
+            <div className="pt-3 border-t border-khata-rule space-y-2 text-sm">
+              <div className="flex items-center justify-between gap-3">
+                <label className="text-xs text-ink-secondary">{t('bill.billDiscount')}</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={billDiscountPercent}
+                  onChange={(e) => setBillDiscountPercent(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                  className="khata-input w-24 h-8 text-right font-mono"
+                />
+              </div>
+              <div className="flex justify-between text-xs text-ink-secondary">
+                <span>{t('bill.subtotal')}</span>
+                <span className="num">{formatINR(calculated.subtotal, 2)}</span>
+              </div>
+              {calculated.billDiscountAmount > 0 && (
+                <div className="flex justify-between text-xs text-forest">
+                  <span>{t('bill.discount')}</span>
+                  <span className="num">-{formatINR(calculated.billDiscountAmount, 2)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-xs text-ink-secondary">
+                <span>{t('bill.gstIncluded')}</span>
+                <span className="num">{formatINR(calculated.gstTotal, 2)}</span>
+              </div>
+              <div className="flex justify-between items-baseline pt-2.5 border-t border-khata-rule-strong">
+                <span className="text-sm font-medium text-ink-primary">{t('bill.grandTotal')}</span>
+                <span className="text-2xl font-mono font-medium text-ink-primary">
+                  {formatINR(calculated.grandTotal)}
+                </span>
+              </div>
+            </div>
+
+            {/* Payment Mode Picker */}
+            <div className="space-y-2.5">
+              <div className="text-xs text-ink-secondary">{t('bill.paymentMode')}</div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {paymentOptions.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPaymentMode(opt.id)}
+                    className={`h-10 rounded-lg text-xs font-medium border transition-colors ${
+                      paymentMode === opt.id
+                        ? 'bg-ochre text-white border-ochre'
+                        : 'bg-khata-raised border-khata-rule text-ink-secondary hover:text-ink-primary'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {paymentMode === 'CASH' && calculated.grandTotal > 0 && (
+                <div className="p-3 rounded-xl bg-khata-raised/70 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs text-ink-secondary">{t('bill.cashReceived')}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={cashReceived}
+                      onChange={(e) => setCashReceived(e.target.value)}
+                      placeholder={String(calculated.grandTotal)}
+                      className="khata-input w-28 h-8 text-right font-mono"
+                    />
+                  </div>
+                  {Number(cashReceived) >= calculated.grandTotal && (
+                    <div className="flex justify-between text-xs font-medium text-forest">
+                      <span>{t('bill.changeToReturn')}</span>
+                      <span className="num">{formatINR(cashChange)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {paymentMode === 'SPLIT' && calculated.grandTotal > 0 && (
+                <div className="p-3 rounded-xl bg-khata-raised/70 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs text-ink-secondary">{t('bill.paidNow')}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={calculated.grandTotal}
+                      value={splitPaidAmount}
+                      onChange={(e) => setSplitPaidAmount(e.target.value)}
+                      placeholder="0"
+                      className="khata-input w-28 h-8 text-right font-mono"
+                    />
+                  </div>
+                  <div className="flex justify-between text-xs font-medium text-vermilion">
+                    <span>{t('bill.udhaarAdded')}</span>
+                    <span className="num">{formatINR(splitUdhaarNum)}</span>
+                  </div>
+                </div>
+              )}
+
+              {paymentMode === 'UPI' && liveUpiLink && (
+                <div className="p-3 rounded-xl bg-white border border-khata-rule flex items-center gap-3">
+                  <QRCodeSVG value={liveUpiLink} size={74} bgColor="#ffffff" fgColor="#1F1B16" />
+                  <div className="text-xs">
+                    <div className="font-medium text-ink-primary">{store?.upiName || store?.name}</div>
+                    <div className="font-mono text-ink-muted mt-0.5">{store?.upiId}</div>
+                    <div className="font-mono text-ochre-dark mt-1">
+                      {formatINR(calculated.grandTotal)}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {needsCustomer && !customerId && (
+                <div className="text-xs text-vermilion">{t('bill.selectCustomerForUdhaar')}</div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={
+                cart.length === 0 ||
+                createSaleMutation.isPending ||
+                (needsCustomer && !customerId)
+              }
+              onClick={() => createSaleMutation.mutate()}
+              className="btn-primary w-full h-11 text-sm"
+            >
+              {createSaleMutation.isPending ? t('bill.generating') : t('bill.generateBill')}
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* Bill History & Returns */
+        <div className="khata-card overflow-hidden">
+          <div className="p-4 border-b border-khata-rule">
+            <div className="relative max-w-sm">
+              <Search
+                className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
+                strokeWidth={1.5}
+              />
+              <input
+                type="text"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder={t('common.search')}
+                className="khata-input pl-9"
+              />
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead>
+                <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                  <th className="py-3 px-5 font-medium">Invoice</th>
+                  <th className="py-3 px-4 font-medium">{t('bill.customer')}</th>
+                  <th className="py-3 px-4 font-medium">{t('common.date')}</th>
+                  <th className="py-3 px-4 font-medium">{t('bill.paymentMode')}</th>
+                  <th className="py-3 px-4 font-medium">{t('common.status')}</th>
+                  <th className="py-3 px-4 font-medium text-right">{t('common.amount')}</th>
+                  <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-khata-rule">
+                {(salesHistory || []).map((sale) => (
+                  <tr key={sale._id} className="hover:bg-khata-raised/35">
+                    <td className="py-3 px-5 font-mono text-xs">{sale.invoiceNumber}</td>
+                    <td className="py-3 px-4">{sale.customerName}</td>
+                    <td className="py-3 px-4 text-xs text-ink-muted">
+                      {formatDateTime(sale.createdAt)}
+                    </td>
+                    <td className="py-3 px-4 text-xs">{sale.paymentMode}</td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`inline-flex px-2 py-0.5 rounded text-xs ${
+                          sale.status === 'RETURNED'
+                            ? 'bg-vermilion-soft text-vermilion'
+                            : 'bg-forest-soft text-forest'
+                        }`}
+                      >
+                        {sale.status === 'RETURNED' ? t('bill.returned') : t('bill.completed')}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right num font-medium">
+                      {formatINR(sale.grandTotal)}
+                    </td>
+                    <td className="py-3 px-5 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openReceipt(sale._id)}
+                          className="btn-ghost h-8 px-2.5 text-xs"
+                        >
+                          <ReceiptText className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          <span>{t('dash.viewReceipt')}</span>
+                        </button>
+                        {sale.status === 'COMPLETED' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`Return ${sale.invoiceNumber} and restore stock?`)) {
+                                returnSaleMutation.mutate(sale._id);
+                              }
+                            }}
+                            className="btn-ghost h-8 px-2.5 text-xs text-vermilion hover:bg-vermilion-soft"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            <span>{t('bill.returnBill')}</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Quick New Customer Modal */}
+      <Modal
+        open={newCustomerOpen}
+        onClose={() => setNewCustomerOpen(false)}
+        title={t('bill.addCustomer')}
+        maxWidth="max-w-md"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createCustomerMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">Customer name</label>
+            <input
+              type="text"
+              required
+              value={newCust.name}
+              onChange={(e) => setNewCust((c) => ({ ...c, name: e.target.value }))}
+              className="khata-input"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">Mobile number</label>
+            <input
+              type="tel"
+              required
+              value={newCust.mobile}
+              onChange={(e) => setNewCust((c) => ({ ...c, mobile: e.target.value }))}
+              className="khata-input font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-ink-secondary mb-1">Address</label>
+            <input
+              type="text"
+              value={newCust.address}
+              onChange={(e) => setNewCust((c) => ({ ...c, address: e.target.value }))}
+              className="khata-input"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setNewCustomerOpen(false)} className="btn-secondary">
+              {t('common.cancel')}
+            </button>
+            <button type="submit" disabled={createCustomerMutation.isPending} className="btn-primary">
+              {t('common.save')}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDetected={handleBarcodeDetected}
+        quickSamples={products
+          .filter((p) => p.barcode && p.stock > 0)
+          .slice(0, 4)
+          .map((p) => ({ name: p.name, barcode: p.barcode! }))}
+      />
+
+      <ReceiptModal
+        open={receiptState.open}
+        onClose={() => setReceiptState((s) => ({ ...s, open: false }))}
+        sale={receiptState.sale}
+        store={receiptState.store}
+        receiptText={receiptState.receiptText}
+        upiLink={receiptState.upiLink}
+      />
+    </div>
+  );
+};

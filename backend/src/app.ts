@@ -1,119 +1,50 @@
-import express, { Application, Request, Response, NextFunction } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import zlib from 'zlib';
-import { errorHandler } from './middleware/errorHandler';
-import { apiRateLimiter } from './middleware/rateLimiter';
-
-// Import Routes
-import authRoutes from './routes/authRoutes';
-import businessRoutes from './routes/businessRoutes';
+import { ZodError } from 'zod';
+import { attachStoreContext } from './middleware/storeContext';
+import storeRoutes from './routes/storeRoutes';
 import productRoutes from './routes/productRoutes';
-import posRoutes from './routes/posRoutes';
-import customerRoutes from './routes/customerRoutes';
+import salesRoutes from './routes/salesRoutes';
 import udhaarRoutes from './routes/udhaarRoutes';
 import supplierRoutes from './routes/supplierRoutes';
-import expenseRoutes from './routes/expenseRoutes';
-import reportRoutes from './routes/reportRoutes';
-import notificationRoutes from './routes/notificationRoutes';
-import adminRoutes from './routes/adminRoutes';
-import subscriptionRoutes from './routes/subscriptionRoutes';
+import analyticsRoutes from './routes/analyticsRoutes';
 
-const app: Application = express();
+const app = express();
 
-// Security Headers (Vulnerability #27)
-app.use(
-  helmet({
-    contentSecurityPolicy: false,
-    crossOriginEmbedderPolicy: false,
-    crossOriginResourcePolicy: { policy: 'cross-origin' },
-    dnsPrefetchControl: { allow: false },
-    frameguard: { action: 'deny' },
-    hidePoweredBy: true,
-    hsts: { maxAge: 31536000, includeSubDomains: true, preload: true },
-    noSniff: true,
-    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
-    xssFilter: true
-  })
-);
-
-// Strict CORS Whitelist Configuration (Vulnerability #20)
-const allowedOrigins = [
-  process.env.FRONTEND_URL,
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173'
-].filter(Boolean) as string[];
-
+app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(
   cors({
-    origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      if (
-        allowedOrigins.includes(origin) ||
-        /^http:\/\/localhost:\d+$/.test(origin) ||
-        /^http:\/\/127\.0\.0\.1:\d+$/.test(origin)
-      ) {
-        return callback(null, true);
+    origin: (origin, cb) => {
+      if (!origin || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin) || origin === process.env.FRONTEND_URL) {
+        return cb(null, true);
       }
-      return callback(new Error('Blocked by CORS policy'));
+      return cb(new Error('Blocked by CORS policy'));
     },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-business-id']
+    credentials: true
   })
 );
 
-// Native high-performance response compression middleware (>1KB payloads)
-app.use((req: Request, res: Response, next: NextFunction) => {
-  const acceptEncoding = (req.headers['accept-encoding'] as string) || '';
-  if (!acceptEncoding.includes('gzip')) {
-    return next();
-  }
+app.use(express.json({ limit: '5mb' }));
 
-  const originalSend = res.send;
-  res.send = function (body: any): Response {
-    if (body && typeof body === 'string' && body.length > 1024) {
-      try {
-        const compressed = zlib.gzipSync(Buffer.from(body, 'utf-8'));
-        res.setHeader('Content-Encoding', 'gzip');
-        res.removeHeader('Content-Length');
-        return originalSend.call(this, compressed);
-      } catch (err) {
-        return originalSend.call(this, body);
-      }
-    }
-    return originalSend.call(this, body);
-  };
-
-  next();
-});
-
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-
-// NoSQL Injection Query & Body Sanitizer Middleware (Vulnerability #2)
-const sanitizeNoSQL = (data: any): any => {
-  if (!data || typeof data !== 'object') return data;
-  if (Array.isArray(data)) {
-    return data.map(sanitizeNoSQL);
-  }
-  for (const key of Object.keys(data)) {
+// Strip MongoDB operator keys from incoming payloads
+function stripMongoOperators(val: any): any {
+  if (!val || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(stripMongoOperators);
+  for (const key of Object.keys(val)) {
     if (key.startsWith('$') || key.includes('.')) {
-      delete data[key];
+      delete val[key];
     } else {
-      data[key] = sanitizeNoSQL(data[key]);
+      val[key] = stripMongoOperators(val[key]);
     }
   }
-  return data;
-};
+  return val;
+}
 
-app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.body) sanitizeNoSQL(req.body);
-  if (req.query) sanitizeNoSQL(req.query);
-  if (req.params) sanitizeNoSQL(req.params);
+app.use((req, _res, next) => {
+  if (req.body) stripMongoOperators(req.body);
+  if (req.query) stripMongoOperators(req.query);
   next();
 });
 
@@ -121,34 +52,47 @@ if (process.env.NODE_ENV !== 'test') {
   app.use(morgan('dev'));
 }
 
-// Global API rate limiter (Vulnerability #9)
-app.use('/api', apiRateLimiter);
-
-// Health check endpoint
-app.get('/api/health', (req: Request, res: Response) => {
+app.get('/api/health', (_req, res) => {
   res.json({
     status: 'healthy',
-    timestamp: new Date().toISOString(),
-    service: 'VyapaarFlow Backend API',
-    uptime: process.uptime()
+    service: 'VyapaarFlow API',
+    timestamp: new Date().toISOString()
   });
 });
 
-// Mount Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/business', businessRoutes);
-app.use('/api/products', productRoutes);
-app.use('/api/pos', posRoutes);
-app.use('/api/customers', customerRoutes);
-app.use('/api/udhaar', udhaarRoutes);
-app.use('/api/suppliers', supplierRoutes);
-app.use('/api/expenses', expenseRoutes);
-app.use('/api/reports', reportRoutes);
-app.use('/api/notifications', notificationRoutes);
-app.use('/api/admin', adminRoutes);
-app.use('/api/subscriptions', subscriptionRoutes);
+// Active store context (open mode while auth is deferred)
+app.use('/api', attachStoreContext);
 
-// Centralized error handler (Vulnerability #11)
-app.use(errorHandler);
+app.use('/api', storeRoutes);
+app.use('/api/products', productRoutes);
+app.use('/api/sales', salesRoutes);
+app.use('/api', udhaarRoutes);
+app.use('/api/suppliers', supplierRoutes);
+app.use('/api', analyticsRoutes);
+
+// Centralized error handler
+app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof ZodError) {
+    res.status(400).json({
+      success: false,
+      message: err.issues[0]?.message || 'Validation failed',
+      errors: err.issues
+    });
+    return;
+  }
+  if (err?.code === 11000) {
+    const field = Object.keys(err.keyPattern || {})[1] || Object.keys(err.keyPattern || {})[0] || 'field';
+    res.status(409).json({
+      success: false,
+      message: `Duplicate value for ${field}`
+    });
+    return;
+  }
+  const status = err?.statusCode || 500;
+  res.status(status).json({
+    success: false,
+    message: err?.message || 'Internal server error'
+  });
+});
 
 export default app;

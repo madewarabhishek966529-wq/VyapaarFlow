@@ -1,11 +1,11 @@
 {
-  "name": "VyapaarFlow - Bharat Retail & POS SaaS",
+  "name": "VyapaarFlow — Retail Khata & Billing",
   "short_name": "VyapaarFlow",
-  "description": "Smart POS Billing, Inventory, Udhaar Ledger & GST Management for Indian Retailers",
+  "description": "Billing, inventory, udhaar khata, supplier payments, and profit analytics for Indian shops",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F5F7FA",
-  "theme_color": "#142D4E",
+  "background_color": "#F7F4EE",
+  "theme_color": "#B45309",
   "icons": [
     {
       "src": "/logo.svg",

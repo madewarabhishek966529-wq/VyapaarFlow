@@ -2,53 +2,61 @@ import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 
 interface ModalProps {
-  isOpen: boolean;
+  open: boolean;
   onClose: () => void;
-  title?: string;
-  children: React.ReactNode;
+  title: string;
+  subtitle?: string;
   maxWidth?: string;
+  children: React.ReactNode;
 }
 
 export const Modal: React.FC<ModalProps> = ({
-  isOpen,
+  open,
   onClose,
   title,
-  children,
-  maxWidth = 'max-w-lg'
+  subtitle,
+  maxWidth = 'max-w-lg',
+  children
 }) => {
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
-    if (isOpen) {
-      window.addEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = 'hidden';
-    }
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = 'unset';
-    };
-  }, [isOpen, onClose]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
-  if (!isOpen) return null;
+  if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-sm animate-in fade-in duration-150">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink-primary/35 backdrop-blur-[1px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
-        className={`bg-surface text-content-primary rounded-xl shadow-xl border border-borderline w-full ${maxWidth} max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150 relative`}
+        className={`w-full ${maxWidth} bg-khata-card border border-khata-rule-strong rounded-2xl shadow-sheet max-h-[90vh] flex flex-col overflow-hidden`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
       >
-        {title && (
-          <div className="px-5 py-4 border-b border-borderline flex items-center justify-between bg-slate-50/50 dark:bg-slate-800/40">
-            <h3 className="font-bold text-base text-[#142D4E] dark:text-white tracking-tight">{title}</h3>
-            <button
-              onClick={onClose}
-              className="p-1.5 rounded-lg text-content-secondary hover:text-content-primary hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
+        <div className="px-6 py-4 border-b border-khata-rule flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-base font-medium text-ink-primary">{title}</h2>
+            {subtitle && <p className="text-xs text-ink-secondary mt-0.5">{subtitle}</p>}
           </div>
-        )}
-        <div className="p-5 sm:p-6 overflow-y-auto flex-1">{children}</div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-khata-raised transition-colors"
+            aria-label="Close"
+          >
+            <X className="w-4 h-4" strokeWidth={1.5} />
+          </button>
+        </div>
+        <div className="p-6 overflow-y-auto">{children}</div>
       </div>
     </div>
   );

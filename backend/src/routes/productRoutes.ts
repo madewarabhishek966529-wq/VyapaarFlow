@@ -1,20 +1,264 @@
 import { Router } from 'express';
-import { ProductController } from '../controllers/productController';
-import { authenticateJWT, requireRoles } from '../middleware/auth';
-import { requireTenant } from '../middleware/tenant';
-import { UserRole } from '@vyapaarflow/shared';
+import {
+  SUBSCRIPTION_PLANS,
+  productSchema,
+  stockAdjustSchema
+} from '@vyapaarflow/shared';
+import { Product, StockMovement, Store, Supplier, isValidObjectId } from '../models';
 
 const router = Router();
 
-router.use(authenticateJWT);
-router.use(requireTenant);
+router.get('/', async (req, res, next) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const category = String(req.query.category || '').trim();
+    const stockFilter = String(req.query.stockFilter || 'all').toLowerCase();
 
-router.get('/', ProductController.getAll);
-router.get('/barcode/:code', ProductController.lookupBarcode);
-router.get('/movements/:productId?', ProductController.getMovements);
-router.post('/', requireRoles([UserRole.OWNER, UserRole.MANAGER, UserRole.INVENTORY_MANAGER]), ProductController.create);
-router.put('/:id', requireRoles([UserRole.OWNER, UserRole.MANAGER, UserRole.INVENTORY_MANAGER]), ProductController.update);
-router.delete('/:id', requireRoles([UserRole.OWNER, UserRole.MANAGER]), ProductController.delete);
-router.post('/adjust-stock', requireRoles([UserRole.OWNER, UserRole.MANAGER, UserRole.INVENTORY_MANAGER]), ProductController.adjustStock);
+    const query: Record<string, any> = { storeId: req.storeId, isActive: true };
+    if (category && category !== 'All') {
+      query.category = category;
+    }
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.$or = [
+        { name: { $regex: escaped, $options: 'i' } },
+        { sku: { $regex: escaped, $options: 'i' } },
+        { barcode: { $regex: escaped, $options: 'i' } }
+      ];
+    }
+
+    const allActive = await Product.find({ storeId: req.storeId, isActive: true }).lean();
+    const lowStockCount = allActive.filter((p) => p.stock > 0 && p.stock <= p.minStock).length;
+    const outOfStockCount = allActive.filter((p) => p.stock === 0).length;
+
+    let products = await Product.find(query).sort({ name: 1 }).lean();
+    if (stockFilter === 'low') {
+      products = products.filter((p) => p.stock <= p.minStock);
+    } else if (stockFilter === 'out') {
+      products = products.filter((p) => p.stock === 0);
+    }
+
+    res.json({
+      success: true,
+      data: {
+        products,
+        totalCount: allActive.length,
+        lowStockCount,
+        outOfStockCount
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/barcode/:code', async (req, res, next) => {
+  try {
+    const code = decodeURIComponent(req.params.code).trim();
+    const product = await Product.findOne({
+      storeId: req.storeId,
+      isActive: true,
+      $or: [{ barcode: code }, { sku: code.toUpperCase() }]
+    }).lean();
+
+    if (!product) {
+      res.status(404).json({ success: false, message: 'No product found for this barcode or SKU' });
+      return;
+    }
+    res.json({ success: true, data: product });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/', async (req, res, next) => {
+  try {
+    const payload = productSchema.parse(req.body);
+
+    // Enforce SaaS plan product limit
+    const [store, currentCount] = await Promise.all([
+      Store.findById(req.storeId).lean(),
+      Product.countDocuments({ storeId: req.storeId, isActive: true })
+    ]);
+    const planDef = SUBSCRIPTION_PLANS.find((p) => p.id === store?.subscription?.planId);
+    if (planDef && planDef.productLimit > 0 && currentCount >= planDef.productLimit) {
+      res.status(403).json({
+        success: false,
+        message: `Starter plan allows up to ${planDef.productLimit} products. Upgrade to Vyapaar Pro for unlimited items.`
+      });
+      return;
+    }
+
+    let supplierName = '';
+    let supplierId: string | undefined;
+    if (payload.supplierId && isValidObjectId(payload.supplierId)) {
+      const sup = await Supplier.findOne({ _id: payload.supplierId, storeId: req.storeId }).lean();
+      if (sup) {
+        supplierId = sup._id.toString();
+        supplierName = sup.name;
+      }
+    }
+
+    const product = await Product.create({
+      ...payload,
+      storeId: req.storeId,
+      sku: payload.sku.trim().toUpperCase(),
+      barcode: payload.barcode?.trim() || '',
+      supplierId,
+      supplierName,
+      isActive: true
+    });
+
+    if (product.stock > 0) {
+      await StockMovement.create({
+        storeId: req.storeId,
+        productId: product._id,
+        productName: product.name,
+        type: 'OPENING',
+        qtyDelta: product.stock,
+        stockAfter: product.stock,
+        note: 'Initial stock added'
+      });
+    }
+
+    res.status(201).json({ success: true, data: product });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/:id', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid product ID' });
+      return;
+    }
+    const payload = productSchema.partial().parse(req.body);
+    const existing = await Product.findOne({ _id: req.params.id, storeId: req.storeId });
+    if (!existing) {
+      res.status(404).json({ success: false, message: 'Product not found' });
+      return;
+    }
+
+    const previousStock = existing.stock;
+    if (payload.sku) payload.sku = payload.sku.trim().toUpperCase();
+
+    if (payload.supplierId !== undefined) {
+      if (payload.supplierId && isValidObjectId(payload.supplierId)) {
+        const sup = await Supplier.findOne({ _id: payload.supplierId, storeId: req.storeId }).lean();
+        existing.supplierId = sup?._id as any;
+        existing.supplierName = sup?.name || '';
+      } else {
+        existing.supplierId = undefined;
+        existing.supplierName = '';
+      }
+    }
+
+    const { supplierId: _ignored, ...rest } = payload;
+    Object.assign(existing, rest);
+    await existing.save();
+
+    if (payload.stock !== undefined && payload.stock !== previousStock) {
+      const delta = payload.stock - previousStock;
+      await StockMovement.create({
+        storeId: req.storeId,
+        productId: existing._id,
+        productName: existing.name,
+        type: delta > 0 ? 'ADJUST_IN' : 'ADJUST_OUT',
+        qtyDelta: delta,
+        stockAfter: existing.stock,
+        note: 'Updated from product editor'
+      });
+    }
+
+    res.json({ success: true, data: existing });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/:id', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid product ID' });
+      return;
+    }
+    const product = await Product.findOneAndUpdate(
+      { _id: req.params.id, storeId: req.storeId },
+      { $set: { isActive: false } },
+      { new: true }
+    );
+    if (!product) {
+      res.status(404).json({ success: false, message: 'Product not found' });
+      return;
+    }
+    res.json({ success: true, message: 'Product removed from catalog' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/adjust', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid product ID' });
+      return;
+    }
+    const { type, quantity, note } = stockAdjustSchema.parse(req.body);
+    const delta = type === 'ADJUST_IN' ? quantity : -quantity;
+
+    const filter: Record<string, any> = { _id: req.params.id, storeId: req.storeId, isActive: true };
+    if (delta < 0) {
+      filter.stock = { $gte: quantity };
+    }
+
+    const updated = await Product.findOneAndUpdate(
+      filter,
+      { $inc: { stock: delta } },
+      { new: true }
+    );
+
+    if (!updated) {
+      res.status(400).json({
+        success: false,
+        message: delta < 0 ? 'Insufficient stock for stock-out adjustment' : 'Product not found'
+      });
+      return;
+    }
+
+    await StockMovement.create({
+      storeId: req.storeId,
+      productId: updated._id,
+      productName: updated.name,
+      type,
+      qtyDelta: delta,
+      stockAfter: updated.stock,
+      note: note || (type === 'ADJUST_IN' ? 'Manual stock added' : 'Manual stock removed')
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/:id/movements', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid product ID' });
+      return;
+    }
+    const movements = await StockMovement.find({
+      storeId: req.storeId,
+      productId: req.params.id
+    })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+    res.json({ success: true, data: movements });
+  } catch (err) {
+    next(err);
+  }
+});
 
 export default router;
