@@ -1,4 +1,26 @@
-import type { AppLanguage, ExpenseCategory, PaymentMode, PlanId } from './constants';
+import type {
+  AppLanguage,
+  ExpenseCategory,
+  PaymentMode,
+  PlanId,
+  SplitPaidMethod,
+  UserRole
+} from './constants';
+
+export interface AuthUserProfile {
+  _id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  storeId: string;
+}
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
 
 export interface PlanBillingRecord {
   planId: PlanId;
@@ -134,6 +156,8 @@ export interface Sale {
   grandTotal: number;
   cogsTotal: number;
   paymentMode: PaymentMode;
+  splitPaidMethod?: SplitPaidMethod;
+  idempotencyKey?: string;
   paidAmount: number;
   udhaarAmount: number;
   customerId?: string;

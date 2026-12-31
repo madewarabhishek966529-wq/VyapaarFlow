@@ -3,8 +3,46 @@ import {
   EXPENSE_CATEGORIES,
   LANGUAGES,
   PAYMENT_MODES,
-  PLAN_IDS
+  PLAN_IDS,
+  SPLIT_PAID_METHODS,
+  USER_ROLES
 } from './constants';
+
+export const registerSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80),
+  email: z.string().trim().email('Valid email address required').max(120),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(128),
+  shopName: z.string().trim().min(2, 'Shop name must be at least 2 characters').max(120),
+  mobile: z.string().trim().min(7, 'Valid mobile number required').max(20),
+  city: z.string().trim().max(80).optional(),
+  turnstileToken: z.string().optional()
+});
+
+export const loginSchema = z.object({
+  email: z.string().trim().email('Valid email address required'),
+  password: z.string().min(1, 'Password is required')
+});
+
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().email('Valid email address required'),
+  turnstileToken: z.string().optional()
+});
+
+export const resetPasswordSchema = z.object({
+  email: z.string().trim().email('Valid email address required'),
+  token: z.string().min(16, 'Invalid reset token'),
+  newPassword: z.string().min(8, 'Password must be at least 8 characters').max(128)
+});
+
+export const createStaffSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  email: z.string().trim().email().max(120),
+  password: z.string().min(8).max(128),
+  role: z.enum(USER_ROLES)
+});
 
 export const storeUpdateSchema = z.object({
   name: z.string().min(2).max(120).optional(),
@@ -76,6 +114,8 @@ export const saleCreateSchema = z.object({
   items: z.array(saleItemInputSchema).min(1),
   billDiscountPercent: z.number().min(0).max(100).default(0),
   paymentMode: z.enum(PAYMENT_MODES),
+  splitPaidMethod: z.enum(SPLIT_PAID_METHODS).optional(),
+  idempotencyKey: z.string().trim().min(8).max(80).optional(),
   paidAmount: z.number().min(0).optional(),
   customerId: z.string().optional().or(z.literal('')),
   customerName: z.string().max(100).optional(),

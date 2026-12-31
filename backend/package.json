@@ -7,7 +7,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "test": "jest --runInBand --detectOpenHandles --forceExit",
-    "seed": "ts-node-dev src/scripts/seed.ts"
+    "seed": "ts-node-dev --transpile-only src/scripts/seedCli.ts"
   },
   "dependencies": {
     "@vyapaarflow/shared": "workspace:*",

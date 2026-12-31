@@ -1,4 +1,6 @@
 import { PRODUCT_CATEGORIES } from '@vyapaarflow/shared';
+import { ENV } from '../config/env';
+import { logger } from './logger';
 
 export interface BarcodeLookupSuggestion {
   barcode: string;
@@ -22,7 +24,7 @@ export interface BarcodeLookupResult {
   suggestion: BarcodeLookupSuggestion;
 }
 
-// Built-in fallback catalog of common GS1 India (890...) retail products so scanning works even offline
+// Built-in offline fallback catalog of common GS1 India (890...) retail products
 const INDIAN_890_CATALOG: Record<
   string,
   Omit<BarcodeLookupSuggestion, 'barcode' | 'sku' | 'stock' | 'minStock'>
@@ -137,6 +139,41 @@ const INDIAN_890_CATALOG: Record<
   }
 };
 
+// Bounded TTL cache for public non-private barcode metadata + lightweight circuit breaker
+const MAX_CACHE_SIZE = 500;
+const POSITIVE_TTL_MS = 24 * 60 * 60 * 1000;
+const NEGATIVE_TTL_MS = 10 * 60 * 1000;
+const externalCache = new Map<string, { value: BarcodeLookupSuggestion | null; expiresAt: number }>();
+
+let consecutiveFailures = 0;
+let circuitOpenUntil = 0;
+const CIRCUIT_THRESHOLD = 3;
+const CIRCUIT_COOLDOWN_MS = 60_000;
+
+export function resetBarcodeLookupState(): void {
+  externalCache.clear();
+  consecutiveFailures = 0;
+  circuitOpenUntil = 0;
+}
+
+export function getBarcodeCircuitState(): { consecutiveFailures: number; isOpen: boolean } {
+  return {
+    consecutiveFailures,
+    isOpen: Date.now() < circuitOpenUntil
+  };
+}
+
+function setCache(key: string, value: BarcodeLookupSuggestion | null): void {
+  if (externalCache.size >= MAX_CACHE_SIZE) {
+    const oldestKey = externalCache.keys().next().value;
+    if (oldestKey) externalCache.delete(oldestKey);
+  }
+  externalCache.set(key, {
+    value,
+    expiresAt: Date.now() + (value ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS)
+  });
+}
+
 function makeSku(name: string, barcode: string): string {
   const letters = name
     .replace(/[^a-zA-Z0-9]/g, '')
@@ -147,7 +184,10 @@ function makeSku(name: string, barcode: string): string {
   return `${prefix}-${suffix}`;
 }
 
-function inferCategoryAndGst(tags: string[] = [], name = ''): { category: string; gstRate: number } {
+export function inferCategoryAndGst(
+  tags: string[] = [],
+  name = ''
+): { category: string; gstRate: number } {
   const joined = `${tags.join(' ')} ${name}`.toLowerCase();
   if (/(rice|atta|flour|wheat|dal|pulse|grain|cereal|poha|suji)/.test(joined)) {
     return { category: 'Grains & Cereals', gstRate: 5 };
@@ -167,13 +207,17 @@ function inferCategoryAndGst(tags: string[] = [], name = ''): { category: string
   if (/(detergent|surf|cleaner|dishwash|vim|harpic|lizol|phenyl|household)/.test(joined)) {
     return { category: 'Household & Cleaning', gstRate: 18 };
   }
-  if (/(biscuit|cookie|chips|noodle|maggi|tea|coffee|chocolate|drink|juice|water|snack|namkeen|beverage)/.test(joined)) {
+  if (
+    /(biscuit|cookie|chips|noodle|maggi|tea|coffee|chocolate|drink|juice|water|snack|namkeen|beverage)/.test(
+      joined
+    )
+  ) {
     return { category: 'Snacks & Beverages', gstRate: joined.includes('tea') ? 5 : 18 };
   }
   return { category: PRODUCT_CATEGORIES[PRODUCT_CATEGORIES.length - 1], gstRate: 5 };
 }
 
-function inferUnit(quantityText = ''): string {
+export function inferUnit(quantityText = ''): string {
   const q = quantityText.toLowerCase();
   if (/\b\d+(\.\d+)?\s*kg\b/.test(q)) return 'bag';
   if (/\b\d+(\.\d+)?\s*(l|ltr|litre|liter)\b/.test(q)) return 'ltr';
@@ -182,11 +226,9 @@ function inferUnit(quantityText = ''): string {
   return 'pcs';
 }
 
-/**
- * Parses structured QR payloads like JSON (`{"name":"Sugar 1kg","mrp":48}`) or `name=...;mrp=...`.
- */
 export function parseStructuredQrPayload(raw: string): BarcodeLookupSuggestion | null {
   const trimmed = raw.trim();
+  if (trimmed.length > 512) return null;
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
       const obj = JSON.parse(trimmed);
@@ -194,18 +236,20 @@ export function parseStructuredQrPayload(raw: string): BarcodeLookupSuggestion |
         const mrp = Number(obj.mrp || obj.sellingPrice || obj.price || 0);
         const sellingPrice = Number(obj.sellingPrice || obj.price || mrp || 0);
         const costPrice = Number(obj.costPrice || Math.round(sellingPrice * 0.85));
-        const barcode = String(obj.barcode || obj.ean || obj.sku || '');
+        const barcode = String(obj.barcode || obj.ean || obj.sku || '').slice(0, 64);
         const inferred = inferCategoryAndGst([], obj.name);
         return {
           barcode,
-          sku: String(obj.sku || makeSku(obj.name, barcode)).toUpperCase(),
-          name: obj.name.trim(),
+          sku: String(obj.sku || makeSku(obj.name, barcode))
+            .slice(0, 40)
+            .toUpperCase(),
+          name: obj.name.trim().slice(0, 140),
           category: obj.category || inferred.category,
           unit: obj.unit || 'pcs',
           costPrice: Math.max(0, costPrice),
           sellingPrice: Math.max(0, sellingPrice),
           mrp: Math.max(0, mrp || sellingPrice),
-          gstRate: Number(obj.gstRate ?? inferred.gstRate),
+          gstRate: Math.min(28, Math.max(0, Number(obj.gstRate ?? inferred.gstRate))),
           stock: Math.max(1, Number(obj.stock || 10)),
           minStock: Math.max(1, Number(obj.minStock || 5))
         };
@@ -217,24 +261,61 @@ export function parseStructuredQrPayload(raw: string): BarcodeLookupSuggestion |
   return null;
 }
 
-async function fetchOpenFoodFacts(code: string): Promise<BarcodeLookupSuggestion | null> {
-  // Skip network call during Jest unit tests so tests stay deterministic and fast
-  if (process.env.NODE_ENV === 'test') return null;
+async function fetchWithRetry(url: string, timeoutMs = 3000): Promise<Response | null> {
+  const maxAttempts = 2;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { 'User-Agent': 'VyapaarFlow-RetailPOS/1.0' }
+      });
+      if (res.status >= 500 && attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, 200 * Math.pow(2, attempt)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      if (attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, 200 * Math.pow(2, attempt)));
+        continue;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+export async function fetchOpenFoodFacts(
+  code: string,
+  allowInTest = false
+): Promise<BarcodeLookupSuggestion | null> {
+  if (ENV.isTest && !allowInTest) return null;
+
+  const cached = externalCache.get(code);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
+  // Circuit breaker fast-fail during external outage
+  if (Date.now() < circuitOpenUntil) {
+    return null;
+  }
 
   const endpoints = [
     `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,brands,quantity,categories_tags`,
     `https://world.openbeautyfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,brands,quantity,categories_tags`
   ];
 
+  let sawTransportFailure = false;
   for (const url of endpoints) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
     try {
-      const res = await fetch(url, {
-        signal: controller.signal,
-        headers: { 'User-Agent': 'VyapaarFlow-RetailPOS/1.0' }
-      });
-      if (!res.ok) continue;
+      const res = await fetchWithRetry(url, 3000);
+      if (!res || !res.ok) continue;
+      consecutiveFailures = 0;
       const json: any = await res.json();
       const prod = json?.product;
       const rawName = String(prod?.product_name || '').trim();
@@ -250,7 +331,7 @@ async function fetchOpenFoodFacts(code: string): Promise<BarcodeLookupSuggestion
 
       const fullName = nameParts.join(' ').slice(0, 120);
       const { category, gstRate } = inferCategoryAndGst(prod?.categories_tags || [], fullName);
-      return {
+      const suggestion: BarcodeLookupSuggestion = {
         barcode: code,
         sku: makeSku(fullName, code),
         name: fullName,
@@ -263,19 +344,29 @@ async function fetchOpenFoodFacts(code: string): Promise<BarcodeLookupSuggestion
         stock: 10,
         minStock: 5
       };
+      setCache(code, suggestion);
+      return suggestion;
     } catch {
-      // Network offline or timeout -> fall through cleanly
-    } finally {
-      clearTimeout(timer);
+      sawTransportFailure = true;
     }
+  }
+
+  if (sawTransportFailure) {
+    consecutiveFailures += 1;
+    if (consecutiveFailures >= CIRCUIT_THRESHOLD) {
+      circuitOpenUntil = Date.now() + CIRCUIT_COOLDOWN_MS;
+      logger.warn('Open Food Facts circuit breaker opened', { cooldownMs: CIRCUIT_COOLDOWN_MS });
+    }
+  } else {
+    consecutiveFailures = 0;
+    setCache(code, null);
   }
   return null;
 }
 
 export async function lookupExternalBarcode(rawCode: string): Promise<BarcodeLookupResult> {
-  const code = rawCode.trim();
+  const code = rawCode.trim().slice(0, 512);
 
-  // 1. Structured QR JSON payload
   const qrSuggestion = parseStructuredQrPayload(code);
   if (qrSuggestion) {
     return {
@@ -286,7 +377,6 @@ export async function lookupExternalBarcode(rawCode: string): Promise<BarcodeLoo
     };
   }
 
-  // 2. Built-in Indian 890 FMCG catalog (instant, includes typical MRP/price)
   const localIndian = INDIAN_890_CATALOG[code];
   if (localIndian) {
     return {
@@ -303,7 +393,6 @@ export async function lookupExternalBarcode(rawCode: string): Promise<BarcodeLoo
     };
   }
 
-  // 3. Live lookup on Open Food Facts / Open Beauty Facts (millions of Indian 890 barcodes)
   const offSuggestion = await fetchOpenFoodFacts(code);
   if (offSuggestion) {
     return {
@@ -314,7 +403,6 @@ export async function lookupExternalBarcode(rawCode: string): Promise<BarcodeLoo
     };
   }
 
-  // 4. Clean manual fallback with pre-populated barcode & SKU
   const isIndiaPrefix = code.startsWith('890');
   return {
     foundInShop: false,
@@ -323,7 +411,7 @@ export async function lookupExternalBarcode(rawCode: string): Promise<BarcodeLoo
       ? 'GS1 India (890) barcode detected — enter product name & price'
       : 'New barcode scanned — enter product name & price',
     suggestion: {
-      barcode: code,
+      barcode: code.slice(0, 64),
       sku: makeSku('ITEM', code),
       name: '',
       category: 'General',

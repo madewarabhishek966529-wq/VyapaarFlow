@@ -1,18 +1,19 @@
-import dotenv from 'dotenv';
-dotenv.config();
-
+import { ENV } from './config/env';
 import app from './app';
 import { closeDatabase, connectDatabase } from './config/db';
 import { ensureSeededStore } from './services/seed';
-
-const PORT = Number(process.env.PORT) || 5000;
+import { logger } from './services/logger';
 
 async function start() {
   try {
     await connectDatabase();
-    await ensureSeededStore();
-    const httpServer = app.listen(PORT, () => {
-      console.log(`VyapaarFlow API listening on http://localhost:${PORT}`);
+    if (!ENV.isProd) {
+      await ensureSeededStore();
+    }
+    const httpServer = app.listen(ENV.port, () => {
+      logger.info(`VyapaarFlow API listening on http://localhost:${ENV.port}`, {
+        env: ENV.nodeEnv
+      });
     });
 
     const shutdown = () => {
@@ -23,11 +24,11 @@ async function start() {
     process.once('SIGTERM', shutdown);
     process.once('SIGINT', shutdown);
   } catch (err: any) {
-    console.error('Failed to start VyapaarFlow backend:', err.message);
+    logger.error('Failed to start VyapaarFlow backend', err);
     process.exit(1);
   }
 }
 
-if (process.env.NODE_ENV !== 'test') {
+if (!ENV.isTest) {
   start();
 }

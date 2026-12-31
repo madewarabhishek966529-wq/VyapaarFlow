@@ -32,6 +32,12 @@ export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 export const LANGUAGES = ['en', 'hi', 'mr'] as const;
 export type AppLanguage = (typeof LANGUAGES)[number];
 
+export const USER_ROLES = ['OWNER', 'MANAGER', 'CASHIER'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const SPLIT_PAID_METHODS = ['CASH', 'UPI', 'CARD'] as const;
+export type SplitPaidMethod = (typeof SPLIT_PAID_METHODS)[number];
+
 export const PLAN_IDS = ['FREE', 'PRO', 'BUSINESS'] as const;
 export type PlanId = (typeof PLAN_IDS)[number];
 

@@ -5,6 +5,7 @@ import {
   subscriptionChangeSchema
 } from '@vyapaarflow/shared';
 import { Product, Store } from '../models';
+import { requireRoles } from '../middleware/auth';
 
 const router = Router();
 
@@ -24,7 +25,7 @@ router.get('/store', async (req, res, next) => {
   }
 });
 
-router.put('/store', async (req, res, next) => {
+router.put('/store', requireRoles(['OWNER', 'MANAGER']), async (req, res, next) => {
   try {
     const payload = storeUpdateSchema.parse(req.body);
     const updated = await Store.findByIdAndUpdate(
@@ -68,7 +69,7 @@ router.get('/subscriptions', async (req, res, next) => {
   }
 });
 
-router.post('/subscriptions/activate', async (req, res, next) => {
+router.post('/subscriptions/activate', requireRoles(['OWNER']), async (req, res, next) => {
   try {
     const { planId, cycle } = subscriptionChangeSchema.parse(req.body);
     const plan = SUBSCRIPTION_PLANS.find((p) => p.id === planId);

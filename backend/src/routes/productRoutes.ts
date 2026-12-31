@@ -1,10 +1,13 @@
 import { Router } from 'express';
+import { Types } from 'mongoose';
 import {
   SUBSCRIPTION_PLANS,
   productSchema,
   stockAdjustSchema
 } from '@vyapaarflow/shared';
 import { Product, StockMovement, Store, Supplier, isValidObjectId } from '../models';
+import { requireRoles } from '../middleware/auth';
+import { expensiveRateLimiter } from '../middleware/rateLimit';
 import { lookupExternalBarcode } from '../services/barcodeLookup';
 
 const router = Router();
@@ -14,38 +17,79 @@ router.get('/', async (req, res, next) => {
     const search = String(req.query.search || '').trim();
     const category = String(req.query.category || '').trim();
     const stockFilter = String(req.query.stockFilter || 'all').toLowerCase();
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit || '100'), 10) || 100));
 
-    const query: Record<string, any> = { storeId: req.storeId, isActive: true };
+    const storeObjectId = new Types.ObjectId(req.storeId);
+    const filterMatch: Record<string, any> = { storeId: storeObjectId, isActive: true };
+
     if (category && category !== 'All') {
-      query.category = category;
+      filterMatch.category = category;
     }
     if (search) {
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      query.$or = [
+      filterMatch.$or = [
         { name: { $regex: escaped, $options: 'i' } },
         { sku: { $regex: escaped, $options: 'i' } },
         { barcode: { $regex: escaped, $options: 'i' } }
       ];
     }
-
-    const allActive = await Product.find({ storeId: req.storeId, isActive: true }).lean();
-    const lowStockCount = allActive.filter((p) => p.stock > 0 && p.stock <= p.minStock).length;
-    const outOfStockCount = allActive.filter((p) => p.stock === 0).length;
-
-    let products = await Product.find(query).sort({ name: 1 }).lean();
-    if (stockFilter === 'low') {
-      products = products.filter((p) => p.stock <= p.minStock);
-    } else if (stockFilter === 'out') {
-      products = products.filter((p) => p.stock === 0);
+    if (stockFilter === 'out') {
+      filterMatch.stock = 0;
+    } else if (stockFilter === 'low') {
+      filterMatch.$expr = { $lte: ['$stock', '$minStock'] };
     }
+
+    // Single aggregation avoids double full-collection scan
+    const [result] = await Product.aggregate([
+      { $match: { storeId: storeObjectId, isActive: true } },
+      {
+        $facet: {
+          stats: [
+            {
+              $group: {
+                _id: null,
+                totalCount: { $sum: 1 },
+                outOfStockCount: { $sum: { $cond: [{ $eq: ['$stock', 0] }, 1, 0] } },
+                lowStockCount: {
+                  $sum: {
+                    $cond: [
+                      { $and: [{ $gt: ['$stock', 0] }, { $lte: ['$stock', '$minStock'] }] },
+                      1,
+                      0
+                    ]
+                  }
+                }
+              }
+            }
+          ],
+          filteredCount: [{ $match: filterMatch }, { $count: 'count' }],
+          products: [
+            { $match: filterMatch },
+            { $sort: { name: 1 } },
+            { $skip: (page - 1) * limit },
+            { $limit: limit }
+          ]
+        }
+      }
+    ]);
+
+    const stats = result?.stats?.[0] || { totalCount: 0, lowStockCount: 0, outOfStockCount: 0 };
+    const total = result?.filteredCount?.[0]?.count || 0;
 
     res.json({
       success: true,
       data: {
-        products,
-        totalCount: allActive.length,
-        lowStockCount,
-        outOfStockCount
+        products: result?.products || [],
+        totalCount: stats.totalCount,
+        lowStockCount: stats.lowStockCount,
+        outOfStockCount: stats.outOfStockCount,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit))
+        }
       }
     });
   } catch (err) {
@@ -55,7 +99,7 @@ router.get('/', async (req, res, next) => {
 
 router.get('/barcode/:code', async (req, res, next) => {
   try {
-    const code = decodeURIComponent(req.params.code).trim();
+    const code = decodeURIComponent(req.params.code).trim().slice(0, 128);
     const product = await Product.findOne({
       storeId: req.storeId,
       isActive: true,
@@ -72,19 +116,18 @@ router.get('/barcode/:code', async (req, res, next) => {
   }
 });
 
-// Scans barcode or QR code -> checks shop catalog first, then auto-fills from GS1 India / Open Food Facts
-router.get('/lookup-external/:code', async (req, res, next) => {
+router.get('/lookup-external/:code', expensiveRateLimiter, async (req, res, next) => {
   try {
-    const code = decodeURIComponent(req.params.code).trim();
-    if (!code) {
-      res.status(400).json({ success: false, message: 'Barcode or QR payload is required' });
+    const raw = decodeURIComponent(req.params.code).trim();
+    if (!raw || raw.length > 512) {
+      res.status(400).json({ success: false, message: 'Invalid barcode or QR payload' });
       return;
     }
 
     const existing = await Product.findOne({
       storeId: req.storeId,
       isActive: true,
-      $or: [{ barcode: code }, { sku: code.toUpperCase() }]
+      $or: [{ barcode: raw }, { sku: raw.toUpperCase() }]
     }).lean();
 
     if (existing) {
@@ -96,7 +139,7 @@ router.get('/lookup-external/:code', async (req, res, next) => {
           sourceLabel: 'Found in your shop inventory',
           product: existing,
           suggestion: {
-            barcode: existing.barcode || code,
+            barcode: existing.barcode || raw,
             sku: existing.sku,
             name: existing.name,
             category: existing.category,
@@ -113,20 +156,19 @@ router.get('/lookup-external/:code', async (req, res, next) => {
       return;
     }
 
-    const result = await lookupExternalBarcode(code);
+    const result = await lookupExternalBarcode(raw);
     res.json({ success: true, data: result });
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/', async (req, res, next) => {
+router.post('/', requireRoles(['OWNER', 'MANAGER']), async (req, res, next) => {
   try {
     const payload = productSchema.parse(req.body);
 
-    // Enforce SaaS plan product limit
     const [store, currentCount] = await Promise.all([
-      Store.findById(req.storeId).lean(),
+      Store.findById(req.storeId).select('subscription').lean(),
       Product.countDocuments({ storeId: req.storeId, isActive: true })
     ]);
     const planDef = SUBSCRIPTION_PLANS.find((p) => p.id === store?.subscription?.planId);
@@ -141,7 +183,9 @@ router.post('/', async (req, res, next) => {
     let supplierName = '';
     let supplierId: string | undefined;
     if (payload.supplierId && isValidObjectId(payload.supplierId)) {
-      const sup = await Supplier.findOne({ _id: payload.supplierId, storeId: req.storeId }).lean();
+      const sup = await Supplier.findOne({ _id: payload.supplierId, storeId: req.storeId })
+        .select('_id name')
+        .lean();
       if (sup) {
         supplierId = sup._id.toString();
         supplierName = sup.name;
@@ -176,7 +220,7 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-router.put('/:id', async (req, res, next) => {
+router.put('/:id', requireRoles(['OWNER', 'MANAGER']), async (req, res, next) => {
   try {
     if (!isValidObjectId(req.params.id)) {
       res.status(400).json({ success: false, message: 'Invalid product ID' });
@@ -194,7 +238,9 @@ router.put('/:id', async (req, res, next) => {
 
     if (payload.supplierId !== undefined) {
       if (payload.supplierId && isValidObjectId(payload.supplierId)) {
-        const sup = await Supplier.findOne({ _id: payload.supplierId, storeId: req.storeId }).lean();
+        const sup = await Supplier.findOne({ _id: payload.supplierId, storeId: req.storeId })
+          .select('_id name')
+          .lean();
         existing.supplierId = sup?._id as any;
         existing.supplierName = sup?.name || '';
       } else {
@@ -226,14 +272,14 @@ router.put('/:id', async (req, res, next) => {
   }
 });
 
-router.delete('/:id', async (req, res, next) => {
+router.delete('/:id', requireRoles(['OWNER', 'MANAGER']), async (req, res, next) => {
   try {
     if (!isValidObjectId(req.params.id)) {
       res.status(400).json({ success: false, message: 'Invalid product ID' });
       return;
     }
     const product = await Product.findOneAndUpdate(
-      { _id: req.params.id, storeId: req.storeId },
+      { _id: req.params.id, storeId: req.storeId, isActive: true },
       { $set: { isActive: false } },
       { new: true }
     );
@@ -247,7 +293,7 @@ router.delete('/:id', async (req, res, next) => {
   }
 });
 
-router.post('/:id/adjust', async (req, res, next) => {
+router.post('/:id/adjust', requireRoles(['OWNER', 'MANAGER']), async (req, res, next) => {
   try {
     if (!isValidObjectId(req.params.id)) {
       res.status(400).json({ success: false, message: 'Invalid product ID' });

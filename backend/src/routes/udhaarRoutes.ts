@@ -15,6 +15,8 @@ router.get('/customers', async (req, res, next) => {
   try {
     const search = String(req.query.search || '').trim();
     const onlyWithUdhaar = req.query.onlyWithUdhaar === 'true';
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit || '100'), 10) || 100));
 
     const query: Record<string, any> = { storeId: req.storeId };
     if (onlyWithUdhaar) {
@@ -28,10 +30,25 @@ router.get('/customers', async (req, res, next) => {
       ];
     }
 
-    const customers = await Customer.find(query)
-      .sort({ udhaarBalance: -1, name: 1 })
-      .lean();
-    res.json({ success: true, data: customers });
+    const [customers, total] = await Promise.all([
+      Customer.find(query)
+        .sort({ udhaarBalance: -1, name: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Customer.countDocuments(query)
+    ]);
+
+    res.json({
+      success: true,
+      data: customers,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit))
+      }
+    });
   } catch (err) {
     next(err);
   }
@@ -101,12 +118,14 @@ router.get('/udhaar/summary', async (req, res, next) => {
   try {
     const thirtyDaysAgo = new Date(Date.now() - 30 * 86400_000);
     const [customers, recentPayments] = await Promise.all([
-      Customer.find({ storeId: req.storeId }).lean(),
+      Customer.find({ storeId: req.storeId }).select('udhaarBalance').lean(),
       UdhaarEntry.find({
         storeId: req.storeId,
         type: 'PAYMENT',
         createdAt: { $gte: thirtyDaysAgo }
-      }).lean()
+      })
+        .select('amount')
+        .lean()
     ]);
 
     const totalReceivable = customers.reduce((sum, c) => sum + (c.udhaarBalance || 0), 0);
@@ -140,6 +159,7 @@ router.get('/udhaar/queue', async (req, res, next) => {
       storeId: req.storeId,
       customerId: { $in: customers.map((c) => c._id) }
     })
+      .select('customerId type createdAt')
       .sort({ createdAt: -1 })
       .lean();
 
@@ -159,9 +179,11 @@ router.get('/udhaar/queue', async (req, res, next) => {
     const queue = customers
       .map((customer) => {
         const cid = customer._id.toString();
-        const refDate = oldestCreditMap.get(cid) || lastEntryMap.get(cid) || new Date(customer.createdAt);
+        const refDate =
+          oldestCreditMap.get(cid) || lastEntryMap.get(cid) || new Date(customer.createdAt);
         const daysPending = Math.max(0, Math.floor((now - refDate.getTime()) / 86400_000));
-        const limitRatio = customer.creditLimit > 0 ? customer.udhaarBalance / customer.creditLimit : 0;
+        const limitRatio =
+          customer.creditLimit > 0 ? customer.udhaarBalance / customer.creditLimit : 0;
 
         let riskLevel: 'PROMPT' | 'FOLLOW_UP' | 'OVERDUE' = 'PROMPT';
         if (daysPending >= 7 || limitRatio >= 0.7) {
@@ -179,7 +201,10 @@ router.get('/udhaar/queue', async (req, res, next) => {
       })
       .sort((a, b) => {
         const rank = { OVERDUE: 0, FOLLOW_UP: 1, PROMPT: 2 };
-        return rank[a.riskLevel] - rank[b.riskLevel] || b.customer.udhaarBalance - a.customer.udhaarBalance;
+        return (
+          rank[a.riskLevel] - rank[b.riskLevel] ||
+          b.customer.udhaarBalance - a.customer.udhaarBalance
+        );
       });
 
     res.json({ success: true, data: queue });
@@ -195,21 +220,24 @@ router.post('/udhaar/credit', async (req, res, next) => {
       res.status(400).json({ success: false, message: 'Invalid customer ID' });
       return;
     }
-    const customer = await Customer.findOne({ _id: customerId, storeId: req.storeId });
+
+    const customer = await Customer.findOneAndUpdate(
+      { _id: customerId, storeId: req.storeId },
+      { $inc: { udhaarBalance: amount } },
+      { new: true }
+    );
     if (!customer) {
       res.status(404).json({ success: false, message: 'Customer not found' });
       return;
     }
 
-    customer.udhaarBalance = Math.round((customer.udhaarBalance + amount) * 100) / 100;
-    await customer.save();
-
+    const roundedBal = Math.round(customer.udhaarBalance * 100) / 100;
     const entry = await UdhaarEntry.create({
       storeId: req.storeId,
       customerId: customer._id,
       type: 'CREDIT',
       amount,
-      balanceAfter: customer.udhaarBalance,
+      balanceAfter: roundedBal,
       note: note || 'Manual khata credit added'
     });
 
@@ -226,28 +254,36 @@ router.post('/udhaar/payment', async (req, res, next) => {
       res.status(400).json({ success: false, message: 'Invalid customer ID' });
       return;
     }
-    const customer = await Customer.findOne({ _id: customerId, storeId: req.storeId });
+
+    // Atomic conditional decrement prevents concurrent overdrafts
+    const customer = await Customer.findOneAndUpdate(
+      { _id: customerId, storeId: req.storeId, udhaarBalance: { $gte: amount } },
+      { $inc: { udhaarBalance: -amount } },
+      { new: true }
+    );
+
     if (!customer) {
-      res.status(404).json({ success: false, message: 'Customer not found' });
-      return;
-    }
-    if (amount > customer.udhaarBalance) {
+      const existing = await Customer.findOne({ _id: customerId, storeId: req.storeId })
+        .select('udhaarBalance')
+        .lean();
+      if (!existing) {
+        res.status(404).json({ success: false, message: 'Customer not found' });
+        return;
+      }
       res.status(400).json({
         success: false,
-        message: `Payment exceeds pending Udhaar balance of ₹${customer.udhaarBalance}`
+        message: `Payment exceeds pending Udhaar balance of ₹${existing.udhaarBalance}`
       });
       return;
     }
 
-    customer.udhaarBalance = Math.round((customer.udhaarBalance - amount) * 100) / 100;
-    await customer.save();
-
+    const roundedBal = Math.max(0, Math.round(customer.udhaarBalance * 100) / 100);
     const entry = await UdhaarEntry.create({
       storeId: req.storeId,
       customerId: customer._id,
       type: 'PAYMENT',
       amount,
-      balanceAfter: customer.udhaarBalance,
+      balanceAfter: roundedBal,
       paymentMode,
       note: note || `Payment received via ${paymentMode}`
     });

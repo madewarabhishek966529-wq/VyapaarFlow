@@ -1,0 +1,37 @@
+import dotenv from 'dotenv';
+dotenv.config();
+
+const isProd = process.env.NODE_ENV === 'production';
+const isTest = process.env.NODE_ENV === 'test';
+
+function requireSecret(name: string, devFallback: string): string {
+  const val = process.env[name]?.trim();
+  if (val && val.length >= 32) return val;
+  if (isProd) {
+    throw new Error(`Missing or weak production secret: ${name} (must be at least 32 characters)`);
+  }
+  return val || devFallback;
+}
+
+export const ENV = {
+  nodeEnv: process.env.NODE_ENV || 'development',
+  isProd,
+  isTest,
+  port: Number(process.env.PORT) || 5000,
+  mongodbUri: process.env.MONGODB_URI?.trim() || 'mongodb://localhost:27017/vyapaarflow',
+  frontendUrl: process.env.FRONTEND_URL?.trim() || 'http://localhost:3000',
+  jwtSecret: requireSecret(
+    'JWT_SECRET',
+    'dev_only_vyapaarflow_access_secret_replace_in_prod_32chars'
+  ),
+  refreshTokenSecret: requireSecret(
+    'REFRESH_TOKEN_SECRET',
+    'dev_only_vyapaarflow_refresh_secret_replace_in_prod_32chars'
+  ),
+  accessTokenTtl: process.env.JWT_EXPIRES_IN || '15m',
+  refreshTokenTtl: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
+  cookieSecure: process.env.COOKIE_SECURE === 'true' || isProd,
+  bcryptRounds: isProd ? 12 : 10,
+  turnstileSecretKey: process.env.TURNSTILE_SECRET_KEY?.trim() || '',
+  sentryDsn: process.env.SENTRY_DSN?.trim() || ''
+};

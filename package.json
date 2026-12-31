@@ -1,6 +1,6 @@
 {
   "name": "vyapaarflow-monorepo",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "workspaces": [
     "shared",
@@ -11,14 +11,13 @@
     "start": "node start.js",
     "dev": "node start.js",
     "dev:all": "node start.js",
-    "build:shared": "npm run --workspace=shared build",
-    "dev:backend": "npm run --workspace=backend dev",
-    "dev:frontend": "npm run --workspace=frontend dev",
-    "build": "npm run --workspace=shared build && npm run --workspace=backend build && npm run --workspace=frontend build",
-    "test:backend": "npm run --workspace=backend test",
-    "seed": "npm run --workspace=backend seed"
-  },
-  "devDependencies": {
-    "concurrently": "^9.1.2"
+    "build:shared": "pnpm --filter @vyapaarflow/shared build",
+    "dev:backend": "pnpm --filter @vyapaarflow/backend dev",
+    "dev:frontend": "pnpm --filter @vyapaarflow/frontend dev",
+    "build": "pnpm --filter @vyapaarflow/shared build && pnpm --filter @vyapaarflow/backend build && pnpm --filter @vyapaarflow/frontend build",
+    "typecheck": "pnpm --filter @vyapaarflow/shared build && pnpm --filter @vyapaarflow/backend build && pnpm --filter @vyapaarflow/frontend exec tsc --noEmit",
+    "test": "pnpm --filter @vyapaarflow/backend test",
+    "test:backend": "pnpm --filter @vyapaarflow/backend test",
+    "seed": "pnpm --filter @vyapaarflow/backend seed"
   }
 }

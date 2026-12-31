@@ -1,8 +1,32 @@
 import mongoose, { Schema, Types } from 'mongoose';
-import { EXPENSE_CATEGORIES, LANGUAGES, PAYMENT_MODES, PLAN_IDS } from '@vyapaarflow/shared';
+import {
+  EXPENSE_CATEGORIES,
+  LANGUAGES,
+  PAYMENT_MODES,
+  PLAN_IDS,
+  SPLIT_PAID_METHODS,
+  USER_ROLES
+} from '@vyapaarflow/shared';
+
+const UserSchema = new Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, trim: true, lowercase: true, unique: true, index: true },
+    passwordHash: { type: String, required: true },
+    role: { type: String, enum: USER_ROLES, default: 'OWNER' },
+    storeId: { type: Schema.Types.ObjectId, ref: 'Store', required: true, index: true },
+    isActive: { type: Boolean, default: true },
+    refreshTokenHash: { type: String, default: '' },
+    resetTokenHash: { type: String, default: '' },
+    resetTokenExpiresAt: { type: Date }
+  },
+  { timestamps: true }
+);
+UserSchema.index({ storeId: 1, role: 1 });
 
 const StoreSchema = new Schema(
   {
+    ownerId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
     name: { type: String, required: true, trim: true },
     ownerName: { type: String, required: true, trim: true },
     mobile: { type: String, required: true, trim: true },
@@ -60,6 +84,8 @@ const ProductSchema = new Schema(
 );
 ProductSchema.index({ storeId: 1, sku: 1 }, { unique: true });
 ProductSchema.index({ storeId: 1, barcode: 1 });
+ProductSchema.index({ storeId: 1, isActive: 1, name: 1 });
+ProductSchema.index({ storeId: 1, isActive: 1, stock: 1 });
 
 const StockMovementSchema = new Schema(
   {
@@ -93,7 +119,8 @@ const CustomerSchema = new Schema(
   },
   { timestamps: true }
 );
-CustomerSchema.index({ storeId: 1, udhaarBalance: -1 });
+CustomerSchema.index({ storeId: 1, udhaarBalance: -1, name: 1 });
+CustomerSchema.index({ storeId: 1, mobile: 1 });
 
 const UdhaarEntrySchema = new Schema(
   {
@@ -109,6 +136,7 @@ const UdhaarEntrySchema = new Schema(
   { timestamps: { createdAt: true, updatedAt: false } }
 );
 UdhaarEntrySchema.index({ storeId: 1, customerId: 1, createdAt: -1 });
+UdhaarEntrySchema.index({ storeId: 1, type: 1, createdAt: -1 });
 
 const SaleItemSchema = new Schema(
   {
@@ -134,6 +162,7 @@ const SaleSchema = new Schema(
   {
     storeId: { type: Schema.Types.ObjectId, ref: 'Store', required: true, index: true },
     invoiceNumber: { type: String, required: true },
+    idempotencyKey: { type: String },
     items: { type: [SaleItemSchema], required: true },
     subtotal: { type: Number, required: true },
     billDiscountPercent: { type: Number, default: 0 },
@@ -143,6 +172,7 @@ const SaleSchema = new Schema(
     grandTotal: { type: Number, required: true },
     cogsTotal: { type: Number, required: true },
     paymentMode: { type: String, enum: PAYMENT_MODES, required: true },
+    splitPaidMethod: { type: String, enum: SPLIT_PAID_METHODS, default: 'CASH' },
     paidAmount: { type: Number, required: true, min: 0 },
     udhaarAmount: { type: Number, required: true, min: 0 },
     customerId: { type: Schema.Types.ObjectId, ref: 'Customer' },
@@ -154,7 +184,9 @@ const SaleSchema = new Schema(
   { timestamps: { createdAt: true, updatedAt: false } }
 );
 SaleSchema.index({ storeId: 1, invoiceNumber: 1 }, { unique: true });
-SaleSchema.index({ storeId: 1, createdAt: -1 });
+SaleSchema.index({ storeId: 1, idempotencyKey: 1 }, { unique: true, sparse: true });
+SaleSchema.index({ storeId: 1, status: 1, createdAt: -1 });
+SaleSchema.index({ storeId: 1, customerId: 1, status: 1, createdAt: -1 });
 
 const SupplierSchema = new Schema(
   {
@@ -170,6 +202,7 @@ const SupplierSchema = new Schema(
   },
   { timestamps: true }
 );
+SupplierSchema.index({ storeId: 1, payableBalance: -1, name: 1 });
 
 const SupplierTransactionSchema = new Schema(
   {
@@ -210,6 +243,7 @@ const ExpenseSchema = new Schema(
   { timestamps: { createdAt: true, updatedAt: false } }
 );
 ExpenseSchema.index({ storeId: 1, date: -1 });
+ExpenseSchema.index({ storeId: 1, category: 1, date: -1 });
 
 const GallaClosingSchema = new Schema(
   {
@@ -238,6 +272,7 @@ const GallaClosingSchema = new Schema(
 );
 GallaClosingSchema.index({ storeId: 1, createdAt: -1 });
 
+export const User = mongoose.model('User', UserSchema);
 export const Store = mongoose.model('Store', StoreSchema);
 export const Product = mongoose.model('Product', ProductSchema);
 export const StockMovement = mongoose.model('StockMovement', StockMovementSchema);

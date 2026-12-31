@@ -1,5 +1,8 @@
+import bcrypt from 'bcryptjs';
 import { calculateBillTotals } from '@vyapaarflow/shared';
+import { ENV } from '../config/env';
 import {
+  User,
   Store,
   Product,
   StockMovement,
@@ -10,6 +13,7 @@ import {
   SupplierTransaction,
   Expense
 } from '../models';
+import { logger } from './logger';
 
 let seedPromise: Promise<string> | null = null;
 
@@ -22,7 +26,14 @@ function daysAgo(days: number, hoursOffset = 0): Date {
 
 export async function ensureSeededStore(): Promise<string> {
   const existing = await Store.findOne().sort({ createdAt: 1 }).select('_id').lean();
-  if (existing) return existing._id.toString();
+  if (existing) {
+    // Ensure demo accounts exist if upgrading from an older unauthenticated DB
+    const userCount = await User.countDocuments({ storeId: existing._id });
+    if (userCount === 0) {
+      await seedDemoUsers(existing._id.toString());
+    }
+    return existing._id.toString();
+  }
 
   if (!seedPromise) {
     seedPromise = seedFreshStore().finally(() => {
@@ -30,6 +41,34 @@ export async function ensureSeededStore(): Promise<string> {
     });
   }
   return seedPromise;
+}
+
+async function seedDemoUsers(storeId: string): Promise<string> {
+  const [ownerHash, staffHash] = await Promise.all([
+    bcrypt.hash('Demo@1234', ENV.bcryptRounds),
+    bcrypt.hash('Staff@1234', ENV.bcryptRounds)
+  ]);
+
+  const owner = await User.create({
+    name: 'Ramesh Deshmukh',
+    email: 'ramesh@ganeshkirana.in',
+    passwordHash: ownerHash,
+    role: 'OWNER',
+    storeId,
+    isActive: true
+  });
+
+  await User.create({
+    name: 'Santosh Yadav',
+    email: 'staff@ganeshkirana.in',
+    passwordHash: staffHash,
+    role: 'CASHIER',
+    storeId,
+    isActive: true
+  });
+
+  await Store.findByIdAndUpdate(storeId, { $set: { ownerId: owner._id } });
+  return owner._id.toString();
 }
 
 export async function seedFreshStore(): Promise<string> {
@@ -71,6 +110,7 @@ export async function seedFreshStore(): Promise<string> {
   });
 
   const storeId = store._id;
+  await seedDemoUsers(storeId.toString());
 
   const [supMetro, supKolhapur, supSahyadri] = await Supplier.insertMany([
     {
@@ -273,6 +313,7 @@ export async function seedFreshStore(): Promise<string> {
       invoiceNumber: inv,
       ...calc,
       paymentMode,
+      splitPaidMethod: 'CASH',
       paidAmount,
       udhaarAmount,
       customerId: customer?._id,
@@ -301,6 +342,6 @@ export async function seedFreshStore(): Promise<string> {
     { storeId, category: 'Salary', title: 'Counter Helper Weekly Advance', amount: 1500, paymentMode: 'CASH', date: daysAgo(1), note: 'Santosh advance' }
   ]);
 
-  console.log('[Seed] Initialized Shree Ganesh Kirana & General demo store');
+  logger.info('Initialized Shree Ganesh Kirana & General demo store with owner & staff accounts');
   return storeId.toString();
 }

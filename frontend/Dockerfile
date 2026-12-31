@@ -2,14 +2,13 @@
 FROM node:20-alpine AS builder
 
 WORKDIR /app
-
 RUN corepack enable && corepack prepare pnpm@latest --activate
 
-COPY package.json pnpm-workspace.yaml ./
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY shared/package.json ./shared/
 COPY frontend/package.json ./frontend/
 
-RUN pnpm install --filter @vyapaarflow/frontend...
+RUN pnpm install --frozen-lockfile --filter @vyapaarflow/frontend...
 
 COPY shared ./shared
 COPY frontend ./frontend

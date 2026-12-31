@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import { ENV } from './env';
+import { logger } from '../services/logger';
 
 let memoryServer: { getUri: () => string; stop: () => Promise<boolean> } | null = null;
 
@@ -8,16 +10,20 @@ export async function connectDatabase(): Promise<string> {
   }
 
   mongoose.set('strictQuery', false);
-  const configuredUri = process.env.MONGODB_URI || 'mongodb://localhost:27017/vyapaarflow';
 
-  // In test mode, always use isolated in-memory MongoDB so tests never touch local data
-  if (process.env.NODE_ENV !== 'test') {
+  if (!ENV.isTest) {
     try {
-      const conn = await mongoose.connect(configuredUri, { serverSelectionTimeoutMS: 2500 });
-      console.log(`[DB] Connected to MongoDB at ${conn.connection.host}:${conn.connection.port}`);
-      return configuredUri;
+      const conn = await mongoose.connect(ENV.mongodbUri, { serverSelectionTimeoutMS: 2500 });
+      logger.info('Connected to external MongoDB', {
+        host: conn.connection.host,
+        port: conn.connection.port
+      });
+      return ENV.mongodbUri;
     } catch {
-      console.log('[DB] External MongoDB unavailable — starting in-memory MongoDB...');
+      if (ENV.isProd) {
+        throw new Error('Production MongoDB connection failed. Refusing to fall back to in-memory DB.');
+      }
+      logger.warn('External MongoDB unavailable; starting in-memory MongoDB for local development');
     }
   }
 
@@ -25,7 +31,7 @@ export async function connectDatabase(): Promise<string> {
   memoryServer = await MongoMemoryServer.create();
   const memUri = memoryServer.getUri();
   await mongoose.connect(memUri);
-  console.log(`[DB] Connected to in-memory MongoDB at ${memUri}`);
+  logger.info('Connected to in-memory MongoDB', { uri: memUri });
   return memUri;
 }
 

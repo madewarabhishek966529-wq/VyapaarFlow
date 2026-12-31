@@ -9,6 +9,7 @@ import {
   UdhaarEntry,
   isValidObjectId
 } from '../models';
+import { requireRoles } from '../middleware/auth';
 import { buildUpiLink, formatThermalReceipt } from '../services/billing';
 
 const router = Router();
@@ -16,7 +17,8 @@ const router = Router();
 router.get('/', async (req, res, next) => {
   try {
     const search = String(req.query.search || '').trim();
-    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit || '25'), 10) || 25));
 
     const query: Record<string, any> = { storeId: req.storeId };
     if (search) {
@@ -28,8 +30,25 @@ router.get('/', async (req, res, next) => {
       ];
     }
 
-    const sales = await Sale.find(query).sort({ createdAt: -1 }).limit(limit).lean();
-    res.json({ success: true, data: sales });
+    const [sales, total] = await Promise.all([
+      Sale.find(query)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Sale.countDocuments(query)
+    ]);
+
+    res.json({
+      success: true,
+      data: sales,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit))
+      }
+    });
   } catch (err) {
     next(err);
   }
@@ -86,6 +105,30 @@ router.post('/', async (req, res, next) => {
   try {
     const payload = saleCreateSchema.parse(req.body);
 
+    // Idempotency guard prevents duplicate bills on double-click or network retry
+    if (payload.idempotencyKey) {
+      const existingSale = await Sale.findOne({
+        storeId: req.storeId,
+        idempotencyKey: payload.idempotencyKey
+      }).lean();
+      if (existingSale) {
+        const store = await Store.findById(req.storeId).lean();
+        const receiptText = formatThermalReceipt(store || {}, existingSale);
+        const upiLink = buildUpiLink(
+          store?.upiId || '',
+          store?.upiName || store?.name || '',
+          existingSale.grandTotal,
+          `Bill ${existingSale.invoiceNumber}`
+        );
+        res.status(200).json({
+          success: true,
+          deduplicated: true,
+          data: { sale: existingSale, store, receiptText, upiLink }
+        });
+        return;
+      }
+    }
+
     const productIds = payload.items.map((i) => i.productId);
     if (productIds.some((id) => !isValidObjectId(id))) {
       res.status(400).json({ success: false, message: 'One or more product IDs are invalid' });
@@ -100,9 +143,8 @@ router.post('/', async (req, res, next) => {
 
     const prodMap = new Map(products.map((p) => [p._id.toString(), p]));
     const lineInputs = [];
-
-    // Aggregate quantities per product to check stock accurately
     const qtyByProduct = new Map<string, number>();
+
     for (const item of payload.items) {
       const prod = prodMap.get(item.productId);
       if (!prod) {
@@ -138,7 +180,7 @@ router.post('/', async (req, res, next) => {
 
     let customer: any = null;
     if (payload.customerId && isValidObjectId(payload.customerId)) {
-      customer = await Customer.findOne({ _id: payload.customerId, storeId: req.storeId });
+      customer = await Customer.findOne({ _id: payload.customerId, storeId: req.storeId }).lean();
     }
     if (udhaarAmount > 0 && !customer) {
       res.status(400).json({
@@ -149,12 +191,13 @@ router.post('/', async (req, res, next) => {
     }
 
     // Atomically deduct stock for every product; roll back on shortage
+    const updatedStockMap = new Map<string, number>();
     for (const [prodId, qty] of qtyByProduct.entries()) {
       const updated = await Product.findOneAndUpdate(
         { _id: prodId, storeId: req.storeId, stock: { $gte: qty } },
         { $inc: { stock: -qty } },
         { new: true }
-      );
+      ).lean();
       if (!updated) {
         const prod = prodMap.get(prodId);
         throw Object.assign(
@@ -163,9 +206,9 @@ router.post('/', async (req, res, next) => {
         );
       }
       decremented.push({ productId: prodId, quantity: qty });
+      updatedStockMap.set(prodId, updated.stock);
     }
 
-    // Sequential invoice number
     const storeBefore = await Store.findByIdAndUpdate(
       req.storeId,
       { $inc: { nextInvoiceNumber: 1 } },
@@ -179,8 +222,10 @@ router.post('/', async (req, res, next) => {
     const sale = await Sale.create({
       storeId: req.storeId,
       invoiceNumber,
+      ...(payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : {}),
       ...calculated,
       paymentMode: payload.paymentMode,
+      splitPaidMethod: payload.splitPaidMethod || 'CASH',
       paidAmount,
       udhaarAmount,
       customerId: customer?._id,
@@ -189,9 +234,6 @@ router.post('/', async (req, res, next) => {
       status: 'COMPLETED'
     });
 
-    // Record stock movement audit entries
-    const latestProducts = await Product.find({ _id: { $in: Array.from(qtyByProduct.keys()) } }).lean();
-    const latestMap = new Map(latestProducts.map((p) => [p._id.toString(), p]));
     await StockMovement.insertMany(
       Array.from(qtyByProduct.entries()).map(([prodId, qty]) => ({
         storeId: req.storeId,
@@ -199,31 +241,36 @@ router.post('/', async (req, res, next) => {
         productName: prodMap.get(prodId)!.name,
         type: 'SALE',
         qtyDelta: -qty,
-        stockAfter: latestMap.get(prodId)?.stock ?? 0,
+        stockAfter: updatedStockMap.get(prodId) ?? 0,
         reference: invoiceNumber,
         note: `Sold on bill ${invoiceNumber}`
       }))
     );
 
     if (customer) {
-      customer.totalPurchased = Math.round((customer.totalPurchased + calculated.grandTotal) * 100) / 100;
-      if (udhaarAmount > 0) {
-        customer.udhaarBalance = Math.round((customer.udhaarBalance + udhaarAmount) * 100) / 100;
-      }
-      await customer.save();
+      const updatedCustomer = await Customer.findOneAndUpdate(
+        { _id: customer._id, storeId: req.storeId },
+        {
+          $inc: {
+            totalPurchased: calculated.grandTotal,
+            ...(udhaarAmount > 0 ? { udhaarBalance: udhaarAmount } : {})
+          }
+        },
+        { new: true }
+      ).lean();
 
-      if (udhaarAmount > 0) {
+      if (udhaarAmount > 0 && updatedCustomer) {
         await UdhaarEntry.create({
           storeId: req.storeId,
           customerId: customer._id,
           type: 'CREDIT',
           amount: udhaarAmount,
-          balanceAfter: customer.udhaarBalance,
+          balanceAfter: Math.round(updatedCustomer.udhaarBalance * 100) / 100,
           paymentMode: payload.paymentMode,
           invoiceNumber,
           note:
             payload.paymentMode === 'SPLIT'
-              ? `Split bill ${invoiceNumber} (₹${paidAmount} paid)`
+              ? `Split bill ${invoiceNumber} (₹${paidAmount} via ${payload.splitPaidMethod || 'CASH'})`
               : `Credit bill ${invoiceNumber}`
         });
       }
@@ -241,80 +288,147 @@ router.post('/', async (req, res, next) => {
       success: true,
       data: { sale, store: storeBefore, receiptText, upiLink }
     });
-  } catch (err) {
-    // Restore any stock already deducted if a later line failed
+  } catch (err: any) {
     if (decremented.length > 0) {
-      await Promise.all(
-        decremented.map(({ productId, quantity }) =>
-          Product.findByIdAndUpdate(productId, { $inc: { stock: quantity } })
-        )
+      await Product.bulkWrite(
+        decremented.map(({ productId, quantity }) => ({
+          updateOne: {
+            filter: { _id: productId },
+            update: { $inc: { stock: quantity } }
+          }
+        }))
       ).catch(() => {});
+    }
+
+    // Handle concurrent identical idempotencyKey race cleanly
+    if (err?.code === 11000 && err?.keyPattern?.idempotencyKey && req.body?.idempotencyKey) {
+      const existingSale = await Sale.findOne({
+        storeId: req.storeId,
+        idempotencyKey: req.body.idempotencyKey
+      }).lean();
+      if (existingSale) {
+        const store = await Store.findById(req.storeId).lean();
+        res.status(200).json({
+          success: true,
+          deduplicated: true,
+          data: {
+            sale: existingSale,
+            store,
+            receiptText: formatThermalReceipt(store || {}, existingSale),
+            upiLink: buildUpiLink(
+              store?.upiId || '',
+              store?.upiName || store?.name || '',
+              existingSale.grandTotal,
+              `Bill ${existingSale.invoiceNumber}`
+            )
+          }
+        });
+        return;
+      }
     }
     next(err);
   }
 });
 
-router.post('/:id/return', async (req, res, next) => {
+router.post('/:id/return', requireRoles(['OWNER', 'MANAGER']), async (req, res, next) => {
   try {
     if (!isValidObjectId(req.params.id)) {
       res.status(400).json({ success: false, message: 'Invalid sale ID' });
       return;
     }
-    const sale = await Sale.findOne({ _id: req.params.id, storeId: req.storeId });
+
+    // Atomic state transition prevents concurrent double returns
+    const sale = await Sale.findOneAndUpdate(
+      { _id: req.params.id, storeId: req.storeId, status: 'COMPLETED' },
+      { $set: { status: 'RETURNED', returnedAt: new Date() } },
+      { new: true }
+    );
+
     if (!sale) {
-      res.status(404).json({ success: false, message: 'Invoice not found' });
-      return;
-    }
-    if (sale.status === 'RETURNED') {
+      const exists = await Sale.findOne({ _id: req.params.id, storeId: req.storeId })
+        .select('status')
+        .lean();
+      if (!exists) {
+        res.status(404).json({ success: false, message: 'Invoice not found' });
+        return;
+      }
       res.status(400).json({ success: false, message: 'This bill has already been returned' });
       return;
     }
 
-    sale.status = 'RETURNED';
-    sale.returnedAt = new Date();
-    await sale.save();
-
+    // Batched stock restoration avoids N+1 loops
+    const qtyByProd = new Map<string, number>();
     for (const item of sale.items) {
-      const updated = await Product.findOneAndUpdate(
-        { _id: item.productId, storeId: req.storeId },
-        { $inc: { stock: item.quantity } },
-        { new: true }
+      const pid = item.productId.toString();
+      qtyByProd.set(pid, (qtyByProd.get(pid) || 0) + item.quantity);
+    }
+
+    if (qtyByProd.size > 0) {
+      await Product.bulkWrite(
+        Array.from(qtyByProd.entries()).map(([productId, quantity]) => ({
+          updateOne: {
+            filter: { _id: productId, storeId: req.storeId },
+            update: { $inc: { stock: quantity } }
+          }
+        }))
       );
-      if (updated) {
-        await StockMovement.create({
-          storeId: req.storeId,
-          productId: updated._id,
-          productName: updated.name,
-          type: 'RETURN',
-          qtyDelta: item.quantity,
-          stockAfter: updated.stock,
-          reference: sale.invoiceNumber,
-          note: `Returned from bill ${sale.invoiceNumber}`
-        });
+
+      const updatedProds = await Product.find({
+        _id: { $in: Array.from(qtyByProd.keys()) },
+        storeId: req.storeId
+      })
+        .select('_id name stock')
+        .lean();
+
+      if (updatedProds.length > 0) {
+        await StockMovement.insertMany(
+          updatedProds.map((p) => ({
+            storeId: req.storeId,
+            productId: p._id,
+            productName: p.name,
+            type: 'RETURN',
+            qtyDelta: qtyByProd.get(p._id.toString()) || 0,
+            stockAfter: p.stock,
+            reference: sale.invoiceNumber,
+            note: `Returned from bill ${sale.invoiceNumber}`
+          }))
+        );
       }
     }
 
     if (sale.customerId && sale.udhaarAmount > 0) {
-      const customer = await Customer.findOne({ _id: sale.customerId, storeId: req.storeId });
-      if (customer) {
-        const creditReverse = Math.min(customer.udhaarBalance, sale.udhaarAmount);
-        if (creditReverse > 0) {
-          customer.udhaarBalance = Math.round((customer.udhaarBalance - creditReverse) * 100) / 100;
-          await customer.save();
-          await UdhaarEntry.create({
-            storeId: req.storeId,
-            customerId: customer._id,
-            type: 'PAYMENT',
-            amount: creditReverse,
-            balanceAfter: customer.udhaarBalance,
-            invoiceNumber: sale.invoiceNumber,
-            note: `Udhaar reversed for returned bill ${sale.invoiceNumber}`
-          });
-        }
+      const updatedCustomer = await Customer.findOneAndUpdate(
+        { _id: sale.customerId, storeId: req.storeId, udhaarBalance: { $gt: 0 } },
+        [
+          {
+            $set: {
+              udhaarBalance: {
+                $max: [0, { $round: [{ $subtract: ['$udhaarBalance', sale.udhaarAmount] }, 2] }]
+              }
+            }
+          }
+        ],
+        { new: true }
+      ).lean();
+
+      if (updatedCustomer) {
+        await UdhaarEntry.create({
+          storeId: req.storeId,
+          customerId: sale.customerId,
+          type: 'PAYMENT',
+          amount: sale.udhaarAmount,
+          balanceAfter: updatedCustomer.udhaarBalance,
+          invoiceNumber: sale.invoiceNumber,
+          note: `Udhaar reversed for returned bill ${sale.invoiceNumber}`
+        });
       }
     }
 
-    res.json({ success: true, message: `Bill ${sale.invoiceNumber} returned and stock restored`, data: sale });
+    res.json({
+      success: true,
+      message: `Bill ${sale.invoiceNumber} returned and stock restored`,
+      data: sale
+    });
   } catch (err) {
     next(err);
   }
