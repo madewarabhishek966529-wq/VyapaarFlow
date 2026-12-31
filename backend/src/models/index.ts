@@ -184,7 +184,10 @@ const SaleSchema = new Schema(
   { timestamps: { createdAt: true, updatedAt: false } }
 );
 SaleSchema.index({ storeId: 1, invoiceNumber: 1 }, { unique: true });
-SaleSchema.index({ storeId: 1, idempotencyKey: 1 }, { unique: true, sparse: true });
+SaleSchema.index(
+  { storeId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
+);
 SaleSchema.index({ storeId: 1, status: 1, createdAt: -1 });
 SaleSchema.index({ storeId: 1, customerId: 1, status: 1, createdAt: -1 });
 
