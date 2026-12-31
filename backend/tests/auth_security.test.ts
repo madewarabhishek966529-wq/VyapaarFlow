@@ -2,6 +2,7 @@ import request from 'supertest';
 import app from '../src/app';
 import { connectDatabase, closeDatabase } from '../src/config/db';
 import { ensureSeededStore } from '../src/services/seed';
+import { redactSensitive } from '../src/services/logger';
 
 describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite', () => {
   const ownerA = request.agent(app);
@@ -300,5 +301,28 @@ describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite',
       }
     }
     expect(saw429).toBe(true);
+  });
+
+  it('redacts sensitive secrets from structured logs, attaches X-Request-Id, and compresses JSON payloads', async () => {
+    const redacted = redactSensitive({
+      email: 'ramesh@ganeshkirana.in',
+      password: 'plain-password',
+      nested: { refreshToken: 'abc', authorization: 'Bearer xyz', cookie: 'vf_access=1' },
+      note: 'safe'
+    }) as any;
+
+    expect(redacted.email).toBe('ramesh@ganeshkirana.in');
+    expect(redacted.note).toBe('safe');
+    expect(redacted.password).toBe('[REDACTED]');
+    expect(redacted.nested.refreshToken).toBe('[REDACTED]');
+    expect(redacted.nested.authorization).toBe('[REDACTED]');
+    expect(redacted.nested.cookie).toBe('[REDACTED]');
+
+    const compressedRes = await ownerA
+      .get('/api/products')
+      .set('Accept-Encoding', 'gzip');
+    expect(compressedRes.status).toBe(200);
+    expect(compressedRes.headers['x-request-id']).toBeTruthy();
+    expect(compressedRes.headers['content-encoding']).toBe('gzip');
   });
 });

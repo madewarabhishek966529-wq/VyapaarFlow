@@ -77,7 +77,7 @@ function killProcess(child) {
   if (!child || !child.pid) return;
   try {
     if (isWin) {
-      exec(`taskkill /pid ${child.pid} /T /F`, () => {});
+      execSync(`taskkill /pid ${child.pid} /T /F`, { stdio: 'ignore' });
     } else {
       process.kill(-child.pid, 'SIGTERM');
     }
