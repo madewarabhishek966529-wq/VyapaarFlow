@@ -192,7 +192,7 @@ export const SuppliersPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
+          <h1 className={`${isPhoneUI ? 'text-2xl' : 'text-[28px]'} leading-[1.15] font-medium text-ink-primary`}>
             {t('sup.title')}
           </h1>
           <p className="text-sm text-ink-secondary mt-1">{t('sup.subtitle')}</p>
@@ -215,24 +215,36 @@ export const SuppliersPage: React.FC = () => {
 
       {errorMsg && <ErrorBanner message={errorMsg} />}
 
-      {/* 3 Compact Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('sup.totalSuppliers')}</div>
-          <div className="mt-2 text-[28px] leading-none font-medium num text-ink-primary">
+      {/* 3 Compact Summary Cards (2-row layout in Phone UI to prevent narrow column clipping) */}
+      <div className={`grid ${isPhoneUI ? 'grid-cols-2 gap-3' : 'grid-cols-1 sm:grid-cols-3 gap-4'}`}>
+        <div className={`khata-card ${isPhoneUI ? 'p-4 col-span-2' : 'p-5'} min-w-0`}>
+          <div className="text-xs text-ink-secondary">{t('sup.totalPayable')}</div>
+          <div
+            className={`mt-1.5 font-medium num text-ochre-dark truncate ${
+              isPhoneUI ? 'text-2xl leading-tight' : 'text-[28px] leading-none mt-2'
+            }`}
+          >
+            {formatINR(supData?.totalPayable)}
+          </div>
+        </div>
+        <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-5'} min-w-0`}>
+          <div className="text-xs text-ink-secondary truncate">{t('sup.totalSuppliers')}</div>
+          <div
+            className={`mt-1.5 font-medium num text-ink-primary ${
+              isPhoneUI ? 'text-xl leading-tight' : 'text-[28px] leading-none mt-2'
+            }`}
+          >
             {supData?.pagination?.total ?? suppliers.length}
           </div>
         </div>
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('sup.totalPurchased')}</div>
-          <div className="mt-2 text-[28px] leading-none font-medium num text-ink-primary">
+        <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-5'} min-w-0`}>
+          <div className="text-xs text-ink-secondary truncate">{t('sup.totalPurchased')}</div>
+          <div
+            className={`mt-1.5 font-medium num text-ink-primary truncate ${
+              isPhoneUI ? 'text-xl leading-tight' : 'text-[28px] leading-none mt-2'
+            }`}
+          >
             {formatINR(supData?.totalPurchased)}
-          </div>
-        </div>
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('sup.totalPayable')}</div>
-          <div className="mt-2 text-[28px] leading-none font-medium num text-ochre-dark">
-            {formatINR(supData?.totalPayable)}
           </div>
         </div>
       </div>
@@ -547,7 +559,7 @@ export const SuppliersPage: React.FC = () => {
           }}
           className="space-y-4"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className={`grid gap-3 ${isPhoneUI ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
             <div>
               <label className="block text-xs text-ink-secondary mb-1">{t('sup.invoiceNo')}</label>
               <input

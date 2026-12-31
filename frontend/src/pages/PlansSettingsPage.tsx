@@ -6,6 +6,7 @@ import { api } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useStore } from '../context/StoreContext';
+import { useDevice } from '../context/DeviceContext';
 import { ErrorBanner, TableSkeleton } from '../components/Skeletons';
 
 interface StaffMember {
@@ -20,6 +21,7 @@ interface StaffMember {
 export const PlansSettingsPage: React.FC = () => {
   const { t, setLanguage } = useLanguage();
   const { store, canManage, isOwner, updateStore, refreshStore } = useStore();
+  const { isPhoneUI } = useDevice();
   const queryClient = useQueryClient();
 
   const [tab, setTab] = useState<'plans' | 'settings' | 'staff'>('plans');
@@ -154,17 +156,27 @@ export const PlansSettingsPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
+          <h1
+            className={`${
+              isPhoneUI ? 'text-2xl' : 'text-[28px]'
+            } leading-[1.15] font-medium text-ink-primary`}
+          >
             {t('plan.title')}
           </h1>
           <p className="text-sm text-ink-secondary mt-1">{t('plan.subtitle')}</p>
         </div>
 
-        <div className="inline-flex flex-wrap p-1 rounded-lg bg-khata-raised border border-khata-rule">
+        <div
+          className={`inline-flex flex-wrap p-1 rounded-lg bg-khata-raised border border-khata-rule ${
+            isPhoneUI ? 'w-full' : ''
+          }`}
+        >
           <button
             type="button"
             onClick={() => setTab('plans')}
-            className={`h-8 px-3.5 rounded-md text-xs font-medium transition-colors ${
+            className={`h-8 ${
+              isPhoneUI ? 'flex-1 px-2' : 'px-3.5'
+            } rounded-md text-xs font-medium transition-colors ${
               tab === 'plans' ? 'bg-khata-card text-ink-primary shadow-khata' : 'text-ink-secondary'
             }`}
           >
@@ -173,7 +185,9 @@ export const PlansSettingsPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setTab('settings')}
-            className={`h-8 px-3.5 rounded-md text-xs font-medium transition-colors ${
+            className={`h-8 ${
+              isPhoneUI ? 'flex-1 px-2' : 'px-3.5'
+            } rounded-md text-xs font-medium transition-colors ${
               tab === 'settings'
                 ? 'bg-khata-card text-ink-primary shadow-khata'
                 : 'text-ink-secondary'
@@ -185,7 +199,9 @@ export const PlansSettingsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setTab('staff')}
-              className={`h-8 px-3.5 rounded-md text-xs font-medium transition-colors ${
+              className={`h-8 ${
+                isPhoneUI ? 'flex-1 px-2' : 'px-3.5'
+              } rounded-md text-xs font-medium transition-colors ${
                 tab === 'staff'
                   ? 'bg-khata-card text-ink-primary shadow-khata'
                   : 'text-ink-secondary'
@@ -208,14 +224,18 @@ export const PlansSettingsPage: React.FC = () => {
       {tab === 'plans' ? (
         <div className="space-y-6">
           {/* Active Subscription Overview */}
-          <div className="khata-card p-6 flex flex-wrap items-center justify-between gap-6">
+          <div
+            className={`khata-card ${
+              isPhoneUI ? 'p-4 space-y-4' : 'p-6 flex flex-wrap items-center justify-between gap-6'
+            }`}
+          >
             <div>
               <div className="text-xs text-ink-secondary">{t('plan.currentPlan')}</div>
               <div className="mt-1 flex items-center gap-2.5">
                 <span className="text-xl font-medium text-ink-primary">
                   {subData?.currentPlanDef?.name || 'Vyapaar Pro'}
                 </span>
-                <span className="px-2 py-0.5 rounded bg-forest-soft text-forest text-xs font-medium">
+                <span className="px-2 py-0.5 rounded bg-forest-soft text-forest text-xs font-medium shrink-0">
                   {t('plan.activeBadge')}
                 </span>
               </div>
@@ -226,7 +246,7 @@ export const PlansSettingsPage: React.FC = () => {
               )}
             </div>
 
-            <div className="min-w-[220px]">
+            <div className={isPhoneUI ? 'w-full' : 'min-w-[220px]'}>
               <div className="flex justify-between text-xs text-ink-secondary mb-1.5">
                 <span>{t('plan.productUsage')}</span>
                 <span className="num font-medium text-ink-primary">
@@ -272,23 +292,27 @@ export const PlansSettingsPage: React.FC = () => {
             </div>
           </div>
 
-          {/* SaaS Plan Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          {/* SaaS Plan Cards (single-column stacked in Phone UI, 3-column on PC) */}
+          <div
+            className={`grid ${isPhoneUI ? 'grid-cols-1 gap-4' : 'grid-cols-1 md:grid-cols-3 gap-5'}`}
+          >
             {(subData?.plans || []).map((plan) => {
               const isCurrent = plan.id === currentPlanId;
               const price = cycle === 'YEARLY' ? plan.yearlyPrice : plan.monthlyPrice;
               return (
                 <div
                   key={plan.id}
-                  className={`khata-card p-6 flex flex-col justify-between gap-6 ${
+                  className={`khata-card ${
+                    isPhoneUI ? 'p-5' : 'p-6'
+                  } flex flex-col justify-between gap-5 ${
                     isCurrent ? 'border-ochre ring-1 ring-ochre/30' : ''
                   }`}
                 >
                   <div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <h2 className="text-base font-medium text-ink-primary">{plan.name}</h2>
                       {isCurrent && (
-                        <span className="text-xs font-mono text-ochre-dark bg-ochre-soft px-2 py-0.5 rounded">
+                        <span className="shrink-0 text-xs font-mono text-ochre-dark bg-ochre-soft px-2 py-0.5 rounded">
                           {t('plan.activeBadge')}
                         </span>
                       )}
@@ -377,13 +401,17 @@ export const PlansSettingsPage: React.FC = () => {
           )}
         </div>
       ) : tab === 'staff' && isOwner ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div
+          className={`grid items-start ${
+            isPhoneUI ? 'grid-cols-1 gap-4' : 'grid-cols-1 lg:grid-cols-12 gap-6'
+          }`}
+        >
           <form
             onSubmit={(e) => {
               e.preventDefault();
               createStaffMutation.mutate();
             }}
-            className="khata-card p-5 space-y-4 lg:col-span-5"
+            className={`khata-card p-5 space-y-4 ${isPhoneUI ? '' : 'lg:col-span-5'}`}
           >
             <div>
               <h2 className="text-base font-medium text-ink-primary">{t('plan.addStaff')}</h2>
@@ -412,7 +440,7 @@ export const PlansSettingsPage: React.FC = () => {
                 className="khata-input"
               />
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className={`grid gap-3 ${isPhoneUI ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
               <div>
                 <label className="block text-xs text-ink-secondary mb-1">Role</label>
                 <select
@@ -448,7 +476,7 @@ export const PlansSettingsPage: React.FC = () => {
             </button>
           </form>
 
-          <div className="lg:col-span-7">
+          <div className={isPhoneUI ? '' : 'lg:col-span-7'}>
             {staffLoading ? (
               <TableSkeleton rows={3} />
             ) : (
@@ -487,8 +515,11 @@ export const PlansSettingsPage: React.FC = () => {
           </div>
         </div>
       ) : (
-        <form onSubmit={handleSaveSettings} className="khata-card p-6 space-y-5 max-w-3xl">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <form
+          onSubmit={handleSaveSettings}
+          className={`khata-card ${isPhoneUI ? 'p-4' : 'p-6'} space-y-5 max-w-3xl`}
+        >
+          <div className={`grid ${isPhoneUI ? 'grid-cols-1 gap-3.5' : 'grid-cols-1 sm:grid-cols-2 gap-4'}`}>
             <div>
               <label className="block text-xs text-ink-secondary mb-1">Shop name</label>
               <input
@@ -528,7 +559,7 @@ export const PlansSettingsPage: React.FC = () => {
                 className="khata-input font-mono uppercase"
               />
             </div>
-            <div className="sm:col-span-2">
+            <div className={isPhoneUI ? '' : 'sm:col-span-2'}>
               <label className="block text-xs text-ink-secondary mb-1">Shop address</label>
               <input
                 type="text"
@@ -614,7 +645,7 @@ export const PlansSettingsPage: React.FC = () => {
                 <option value="mr">मराठी (Marathi)</option>
               </select>
             </div>
-            <div className="sm:col-span-2">
+            <div className={isPhoneUI ? '' : 'sm:col-span-2'}>
               <label className="block text-xs text-ink-secondary mb-1">Receipt footer note</label>
               <input
                 type="text"

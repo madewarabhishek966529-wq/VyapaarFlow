@@ -1,6 +1,7 @@
 export function formatINR(amount: number | undefined | null, decimals = 0): string {
   const n = Number(amount || 0);
-  return `₹${n.toLocaleString('en-IN', {
+  const sign = n < 0 ? '-' : '';
+  return `${sign}₹${Math.abs(n).toLocaleString('en-IN', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals
   })}`;

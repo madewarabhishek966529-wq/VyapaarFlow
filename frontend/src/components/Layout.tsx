@@ -243,16 +243,16 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </NavLink>
 
           {/* Center Floating Voice Bill Maker FAB */}
-          <div className="flex flex-col items-center justify-center -mt-6">
+          <div className="flex flex-col items-center justify-center -mt-5 pb-1">
             <button
               type="button"
               onClick={openVoiceModal}
-              className="w-14 h-14 rounded-full bg-ochre hover:bg-ochre-hover active:scale-95 text-white shadow-sheet border-4 border-khata-bg flex items-center justify-center transition-transform"
+              className="w-12 h-12 rounded-full bg-ochre hover:bg-ochre-hover active:scale-95 text-white shadow-sheet border-4 border-khata-bg flex items-center justify-center transition-transform"
               aria-label={t('voice.title')}
             >
-              <Mic className="w-6 h-6" strokeWidth={1.75} />
+              <Mic className="w-5 h-5" strokeWidth={1.75} />
             </button>
-            <span className="text-[10px] font-medium text-ochre-dark mt-0.5">
+            <span className="text-[10px] leading-tight font-medium text-ochre-dark mt-0.5">
               {t('voice.shortBtn')}
             </span>
           </div>

@@ -303,21 +303,21 @@ export const UdhaarPage: React.FC = () => {
         </div>
       )}
 
-      {/* 3 Compact Summary Cards (2-row responsive grid on small 360px phones) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-        <div className="khata-card p-4 sm:p-5 col-span-2 sm:col-span-1">
+      {/* 3 Compact Summary Cards (2-row responsive grid in Phone UI, 3-col on PC) */}
+      <div className={`grid gap-3 ${isPhoneUI ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'}`}>
+        <div className={`khata-card ${isPhoneUI ? 'p-4 col-span-2' : 'p-5'}`}>
           <div className="text-xs text-ink-secondary">{t('udhaar.totalReceivable')}</div>
           <div className={`mt-1.5 font-medium num text-vermilion ${isPhoneUI ? 'text-2xl' : 'text-[28px] leading-none'}`}>
             {formatINR(summary?.totalReceivable)}
           </div>
         </div>
-        <div className="khata-card p-4 sm:p-5 min-w-0">
+        <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-5'} min-w-0`}>
           <div className="text-xs text-ink-secondary truncate">{t('udhaar.pendingCustomers')}</div>
           <div className={`mt-1.5 font-medium num text-ink-primary ${isPhoneUI ? 'text-xl' : 'text-[28px] leading-none'}`}>
             {summary?.pendingCustomersCount ?? 0}
           </div>
         </div>
-        <div className="khata-card p-4 sm:p-5 min-w-0">
+        <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-5'} min-w-0`}>
           <div className="text-xs text-ink-secondary truncate">{t('udhaar.collected30d')}</div>
           <div className={`mt-1.5 font-medium num text-forest truncate ${isPhoneUI ? 'text-xl' : 'text-[28px] leading-none'}`}>
             {formatINR(summary?.totalCollected30d)}

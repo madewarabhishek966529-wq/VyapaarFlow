@@ -21,6 +21,7 @@ import { api } from '../lib/api';
 import { formatDate, formatINR, formatShortDay } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useStore } from '../context/StoreContext';
+import { useDevice } from '../context/DeviceContext';
 import { Modal } from '../components/Modal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { PaginationBar } from '../components/PaginationBar';
@@ -30,6 +31,7 @@ import { DashboardSkeleton, ErrorBanner, TableSkeleton } from '../components/Ske
 export const AnalyticsPage: React.FC = () => {
   const { t } = useLanguage();
   const { canManage } = useStore();
+  const { isPhoneUI } = useDevice();
   const queryClient = useQueryClient();
 
   const [days, setDays] = useState<'7' | '30' | '90'>('30');
@@ -148,13 +150,17 @@ export const AnalyticsPage: React.FC = () => {
       {/* Header & Controls */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
+          <h1
+            className={`${
+              isPhoneUI ? 'text-2xl' : 'text-[28px]'
+            } leading-[1.15] font-medium text-ink-primary`}
+          >
             {t('ana.title')}
           </h1>
           <p className="text-sm text-ink-secondary mt-1">{t('ana.subtitle')}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={`flex flex-wrap items-center gap-2 ${isPhoneUI ? 'w-full' : ''}`}>
           <div className="inline-flex p-0.5 rounded-lg bg-khata-raised border border-khata-rule">
             {(['7', '30', '90'] as const).map((d) => (
               <button
@@ -176,31 +182,35 @@ export const AnalyticsPage: React.FC = () => {
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <a
+            href={api.csvUrl(`/analytics/export-csv?${rangeQuery}`)}
+            className="btn-secondary h-9 px-3.5 text-xs ml-auto"
+          >
+            <Download className="w-4 h-4" strokeWidth={1.5} />
+            <span>{t('ana.exportCsv')}</span>
+          </a>
+
+          <div className={`flex items-center gap-1.5 ${isPhoneUI ? 'w-full' : ''}`}>
             <input
               type="date"
               aria-label={t('ana.fromDate')}
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
-              className="khata-input h-9 w-[136px] text-xs font-mono px-2"
+              className={`khata-input h-9 text-xs font-mono px-2 ${
+                isPhoneUI ? 'flex-1 min-w-0' : 'w-[136px]'
+              }`}
             />
-            <span className="text-xs text-ink-muted">–</span>
+            <span className="text-xs text-ink-muted shrink-0">–</span>
             <input
               type="date"
               aria-label={t('ana.toDate')}
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
-              className="khata-input h-9 w-[136px] text-xs font-mono px-2"
+              className={`khata-input h-9 text-xs font-mono px-2 ${
+                isPhoneUI ? 'flex-1 min-w-0' : 'w-[136px]'
+              }`}
             />
           </div>
-
-          <a
-            href={api.csvUrl(`/analytics/export-csv?${rangeQuery}`)}
-            className="btn-secondary h-9 px-3.5 text-xs"
-          >
-            <Download className="w-4 h-4" strokeWidth={1.5} />
-            <span>{t('ana.exportCsv')}</span>
-          </a>
         </div>
       </div>
 
@@ -215,51 +225,71 @@ export const AnalyticsPage: React.FC = () => {
         />
       )}
 
-      {/* 4 Reconciled P&L Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('ana.revenue')}</div>
-          <div className="mt-2 text-[28px] leading-none font-medium num text-ink-primary">
+      {/* 4 Reconciled P&L Cards (2x2 grid in Phone UI, 4-col on wide PC) */}
+      <div
+        className={`grid ${
+          isPhoneUI ? 'grid-cols-2 gap-3' : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4'
+        }`}
+      >
+        <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-5'} min-w-0`}>
+          <div className="text-xs text-ink-secondary truncate">{t('ana.revenue')}</div>
+          <div
+            className={`mt-1.5 font-medium num text-ink-primary truncate ${
+              isPhoneUI ? 'text-xl leading-tight' : 'mt-2 text-[28px] leading-none'
+            }`}
+          >
             {formatINR(overview?.periodRevenue)}
           </div>
-          <div className="mt-2 text-xs text-ink-muted num">{overview?.periodBills ?? 0} bills</div>
+          <div className="mt-1.5 text-xs text-ink-muted num">{overview?.periodBills ?? 0} bills</div>
         </div>
 
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('ana.grossProfit')}</div>
-          <div className="mt-2 text-[28px] leading-none font-medium num text-ink-primary">
+        <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-5'} min-w-0`}>
+          <div className="text-xs text-ink-secondary truncate">{t('ana.grossProfit')}</div>
+          <div
+            className={`mt-1.5 font-medium num text-ink-primary truncate ${
+              isPhoneUI ? 'text-xl leading-tight' : 'mt-2 text-[28px] leading-none'
+            }`}
+          >
             {formatINR(overview?.grossProfit)}
           </div>
-          <div className="mt-2 text-xs text-ink-muted num">
+          <div className="mt-1.5 text-xs text-ink-muted num truncate">
             {t('ana.cogs')}: {formatINR(overview?.periodCogs)}
           </div>
         </div>
 
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('ana.expenses')}</div>
-          <div className="mt-2 text-[28px] leading-none font-medium num text-ochre-dark">
+        <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-5'} min-w-0`}>
+          <div className="text-xs text-ink-secondary truncate">{t('ana.expenses')}</div>
+          <div
+            className={`mt-1.5 font-medium num text-ochre-dark truncate ${
+              isPhoneUI ? 'text-xl leading-tight' : 'mt-2 text-[28px] leading-none'
+            }`}
+          >
             {formatINR(overview?.periodExpenses)}
           </div>
-          <div className="mt-2 text-xs text-ink-muted">Rent, power, wages & misc</div>
+          <div className="mt-1.5 text-xs text-ink-muted truncate">Rent, power, wages & misc</div>
         </div>
 
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('ana.netProfit')}</div>
+        <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-5'} min-w-0`}>
+          <div className="text-xs text-ink-secondary truncate">{t('ana.netProfit')}</div>
           <div
-            className={`mt-2 text-[28px] leading-none font-medium num ${
-              (overview?.netProfit ?? 0) >= 0 ? 'text-forest' : 'text-vermilion'
-            }`}
+            className={`mt-1.5 font-medium num truncate ${
+              isPhoneUI ? 'text-xl leading-tight' : 'mt-2 text-[28px] leading-none'
+            } ${(overview?.netProfit ?? 0) >= 0 ? 'text-forest' : 'text-vermilion'}`}
           >
             {formatINR(overview?.netProfit)}
           </div>
-          <div className="mt-2 text-xs text-ink-muted num">
+          <div className="mt-1.5 text-xs text-ink-muted num">
             {overview?.profitMarginPercent ?? 0}% {t('dash.margin')}
           </div>
         </div>
       </div>
 
       {/* Report Tabs */}
-      <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
+      <div
+        className={`inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule ${
+          isPhoneUI ? 'w-full grid grid-cols-3' : ''
+        }`}
+      >
         {[
           { id: 'profit', label: t('ana.tabProfit') },
           { id: 'gst', label: t('ana.tabGst') },
@@ -269,7 +299,9 @@ export const AnalyticsPage: React.FC = () => {
             key={item.id}
             type="button"
             onClick={() => setTab(item.id as any)}
-            className={`h-8 px-4 rounded-md text-xs font-medium transition-colors ${
+            className={`h-8 ${
+              isPhoneUI ? 'px-2' : 'px-4'
+            } rounded-md text-xs font-medium truncate transition-colors ${
               tab === item.id ? 'bg-khata-card text-ink-primary shadow-khata' : 'text-ink-secondary'
             }`}
           >
@@ -281,12 +313,14 @@ export const AnalyticsPage: React.FC = () => {
       {isLoading || !overview ? (
         <DashboardSkeleton />
       ) : tab === 'profit' ? (
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-          {/* Primary Chart (2/3 width) */}
-          <div className="khata-card p-6 xl:col-span-2">
-            <div className="flex items-center justify-between mb-5">
+        <div
+          className={`grid ${isPhoneUI ? 'grid-cols-1 gap-4' : 'grid-cols-1 xl:grid-cols-3 gap-6'}`}
+        >
+          {/* Primary Chart (full width on Phone, 2/3 width on PC) */}
+          <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-6 xl:col-span-2'}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <h2 className="text-base font-medium text-ink-primary">{t('dash.revenueChart')}</h2>
-              <div className="flex items-center gap-4 text-xs text-ink-secondary">
+              <div className="flex items-center gap-3 text-xs text-ink-secondary">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-sm bg-ochre" />
                   Revenue
@@ -297,7 +331,7 @@ export const AnalyticsPage: React.FC = () => {
                 </span>
               </div>
             </div>
-            <div className="h-[320px]">
+            <div className={isPhoneUI ? 'h-[230px]' : 'h-[320px]'}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
                   <CartesianGrid stroke="rgba(31,27,22,0.07)" vertical={false} />
@@ -333,8 +367,8 @@ export const AnalyticsPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Right 1/3: Payment Mix + Top Products Ranked Lists */}
-          <div className="khata-card p-6 space-y-6">
+          {/* Right 1/3 (stacked below chart in Phone UI): Payment Mix + Top Products */}
+          <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-6'} space-y-6`}>
             <div>
               <h3 className="text-sm font-medium text-ink-primary mb-3">{t('ana.paymentMix')}</h3>
               <div className="space-y-3">
@@ -374,6 +408,42 @@ export const AnalyticsPage: React.FC = () => {
           </div>
         </div>
       ) : tab === 'gst' ? (
+        isPhoneUI ? (
+          <div className="space-y-3">
+            {overview.gstSummary.map((slab) => (
+              <div key={slab.gstRate} className="khata-card p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-sm font-medium text-ink-primary">
+                    {slab.gstRate}% GST
+                  </span>
+                  <span className="num text-sm font-medium text-ink-primary">
+                    {formatINR(slab.grossValue, 2)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-khata-rule text-xs">
+                  <div className="min-w-0">
+                    <div className="text-ink-muted">{t('ana.taxableValue')}</div>
+                    <div className="num text-ink-secondary truncate">
+                      {formatINR(slab.taxableValue, 2)}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-ink-muted">CGST / SGST</div>
+                    <div className="num text-ink-secondary truncate">
+                      {formatINR(slab.cgst, 2)}
+                    </div>
+                  </div>
+                  <div className="min-w-0 text-right">
+                    <div className="text-ink-muted">{t('ana.totalTax')}</div>
+                    <div className="num font-medium text-ochre-dark truncate">
+                      {formatINR(slab.totalTax, 2)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
         <div className="khata-card overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
@@ -410,6 +480,7 @@ export const AnalyticsPage: React.FC = () => {
             </table>
           </div>
         </div>
+        )
       ) : (
         <div className="space-y-4">
           <div className="khata-card p-4 flex flex-wrap items-center justify-between gap-3">
@@ -445,6 +516,41 @@ export const AnalyticsPage: React.FC = () => {
                 actionLabel={t('ana.addExpense')}
                 onAction={() => setAddExpenseOpen(true)}
               />
+            </div>
+          ) : isPhoneUI ? (
+            <div className="space-y-3">
+              {(expenseData?.expenses || []).map((exp) => (
+                <div key={exp._id} className="khata-card p-4 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-ink-primary">{exp.title}</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                      <span className="px-2 py-0.5 rounded bg-khata-raised text-ink-secondary">
+                        {exp.category}
+                      </span>
+                      <span>{formatDate(exp.date)}</span>
+                    </div>
+                    {exp.note && <div className="text-xs text-ink-muted mt-1">{exp.note}</div>}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="num text-sm font-medium text-vermilion">
+                      {formatINR(exp.amount)}
+                    </span>
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTargetExpense(exp)}
+                        className="btn-ghost h-8 px-2 text-ink-muted hover:text-vermilion"
+                        aria-label="Delete expense"
+                      >
+                        <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+              <div className="khata-card overflow-hidden">
+                <PaginationBar pagination={expenseData?.pagination} onPageChange={setExpensePage} />
+              </div>
             </div>
           ) : (
             <div className="khata-card overflow-hidden">

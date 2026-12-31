@@ -209,8 +209,8 @@ export const GallaPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: Indian Note & Coin Counter (360px-safe compact note rows) */}
-        <div className={`khata-card p-4 sm:p-5 space-y-4 ${isPhoneUI ? '' : 'lg:col-span-7'}`}>
+        {/* Right: Indian Note & Coin Counter (safe for both real 360px & simulated Phone UI) */}
+        <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-5 lg:col-span-7'} space-y-4`}>
           <div className="flex items-center justify-between pb-3 border-b border-khata-rule">
             <h2 className="text-base font-medium text-ink-primary">{t('galla.counted')}</h2>
             <button
@@ -224,18 +224,27 @@ export const GallaPage: React.FC = () => {
 
           <div className="divide-y divide-khata-rule">
             {NOTE_ROWS.map((row) => (
-              <div key={row.key} className="py-2.5 flex items-center justify-between gap-2 sm:gap-3">
-                <span className="w-11 sm:w-16 shrink-0 font-mono text-xs sm:text-sm font-medium text-ink-primary">
+              <div
+                key={row.key}
+                className={`py-2.5 flex items-center justify-between ${isPhoneUI ? 'gap-2' : 'gap-3'}`}
+              >
+                <span
+                  className={`${
+                    isPhoneUI ? 'w-11 text-xs' : 'w-16 text-sm'
+                  } shrink-0 font-mono font-medium text-ink-primary`}
+                >
                   {row.label}
                 </span>
-                <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                <div className={`flex items-center ${isPhoneUI ? 'gap-1' : 'gap-1.5'} shrink-0`}>
                   <button
                     type="button"
                     aria-label={`Decrease ${row.label} count`}
                     onClick={() => stepDenom(row.key, -1)}
-                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
+                    className={`${
+                      isPhoneUI ? 'w-8 h-8' : 'w-9 h-9'
+                    } rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center`}
                   >
-                    <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={1.5} />
+                    <Minus className={isPhoneUI ? 'w-3.5 h-3.5' : 'w-4 h-4'} strokeWidth={1.5} />
                   </button>
                   <input
                     type="number"
@@ -248,25 +257,39 @@ export const GallaPage: React.FC = () => {
                         [row.key]: Math.max(0, parseInt(e.target.value, 10) || 0)
                       }))
                     }
-                    className="khata-input w-14 sm:w-20 h-8 sm:h-9 px-1.5 text-center font-mono text-xs sm:text-sm"
+                    className={`khata-input ${
+                      isPhoneUI ? 'w-14 h-8 px-1.5 text-xs' : 'w-20 h-9 text-sm'
+                    } text-center font-mono`}
                   />
                   <button
                     type="button"
                     aria-label={`Increase ${row.label} count`}
                     onClick={() => stepDenom(row.key, 1)}
-                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
+                    className={`${
+                      isPhoneUI ? 'w-8 h-8' : 'w-9 h-9'
+                    } rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center`}
                   >
-                    <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={1.5} />
+                    <Plus className={isPhoneUI ? 'w-3.5 h-3.5' : 'w-4 h-4'} strokeWidth={1.5} />
                   </button>
                 </div>
-                <span className="flex-1 min-w-0 sm:flex-none sm:w-24 text-right num text-xs sm:text-sm text-ink-secondary truncate">
+                <span
+                  className={`${
+                    isPhoneUI ? 'flex-1 min-w-0 text-xs' : 'w-24 text-sm'
+                  } text-right num text-ink-secondary truncate`}
+                >
                   {formatINR(denoms[row.key] * row.value)}
                 </span>
               </div>
             ))}
 
-            <div className="py-2.5 flex items-center justify-between gap-2 sm:gap-3">
-              <span className="w-11 sm:w-16 shrink-0 text-xs sm:text-sm font-medium text-ink-primary">
+            <div
+              className={`py-2.5 flex items-center justify-between ${isPhoneUI ? 'gap-2' : 'gap-3'}`}
+            >
+              <span
+                className={`${
+                  isPhoneUI ? 'w-11 text-xs' : 'w-16 text-sm'
+                } shrink-0 font-medium text-ink-primary`}
+              >
                 Coins
               </span>
               <input
@@ -276,16 +299,26 @@ export const GallaPage: React.FC = () => {
                 onChange={(e) =>
                   setDenoms((prev) => ({ ...prev, coins: Math.max(0, Number(e.target.value) || 0) }))
                 }
-                className="khata-input w-24 sm:w-28 h-8 sm:h-9 text-right font-mono text-xs sm:text-sm"
+                className={`khata-input ${
+                  isPhoneUI ? 'w-24 h-8 text-xs' : 'w-28 h-9 text-sm'
+                } text-right font-mono`}
                 placeholder="₹ coins"
               />
-              <span className="flex-1 min-w-0 sm:flex-none sm:w-24 text-right num text-xs sm:text-sm text-ink-secondary truncate">
+              <span
+                className={`${
+                  isPhoneUI ? 'flex-1 min-w-0 text-xs' : 'w-24 text-sm'
+                } text-right num text-ink-secondary truncate`}
+              >
                 {formatINR(denoms.coins)}
               </span>
             </div>
           </div>
 
-          <div className="pt-3 border-t border-khata-rule flex flex-col sm:flex-row gap-3">
+          <div
+            className={`pt-3 border-t border-khata-rule flex ${
+              isPhoneUI ? 'flex-col' : 'flex-col sm:flex-row'
+            } gap-3`}
+          >
             <input
               type="text"
               value={note}
