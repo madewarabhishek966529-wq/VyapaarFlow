@@ -264,4 +264,31 @@ describe('VyapaarFlow Core Features Integration Suite', () => {
     expect(closeRes.body.data.countedCash).toBe(3300);
     expect(closeRes.body.data.expectedCash).toBe(2000 + gallaRes.body.data.netCashMovement);
   });
+
+  it('auto-fills product details from GS1 India (890) barcodes and QR codes via lookup-external', async () => {
+    const [existingRes, indiaRes, qrRes] = await Promise.all([
+      request(app).get('/api/products/lookup-external/8901058852330'),
+      request(app).get('/api/products/lookup-external/8901063162211'),
+      request(app).get(
+        `/api/products/lookup-external/${encodeURIComponent(
+          JSON.stringify({ name: 'Patanjali Honey 500g', mrp: 225, unit: 'pcs', barcode: '8904109400012' })
+        )}`
+      )
+    ]);
+
+    expect(existingRes.status).toBe(200);
+    expect(existingRes.body.data.foundInShop).toBe(true);
+    expect(existingRes.body.data.product.sku).toBe('MAG-280');
+
+    expect(indiaRes.status).toBe(200);
+    expect(indiaRes.body.data.foundInShop).toBe(false);
+    expect(indiaRes.body.data.source).toBe('indian_catalog');
+    expect(indiaRes.body.data.suggestion.name).toContain('Britannia Good Day');
+    expect(indiaRes.body.data.suggestion.gstRate).toBe(18);
+
+    expect(qrRes.status).toBe(200);
+    expect(qrRes.body.data.source).toBe('qr');
+    expect(qrRes.body.data.suggestion.name).toBe('Patanjali Honey 500g');
+    expect(qrRes.body.data.suggestion.mrp).toBe(225);
+  });
 });

@@ -10,7 +10,8 @@ import {
   Trash2,
   ExternalLink,
   Copy,
-  Check
+  Check,
+  ScanBarcode
 } from 'lucide-react';
 import {
   GST_SLABS,
@@ -25,6 +26,10 @@ import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useDevice } from '../context/DeviceContext';
 import { Modal } from '../components/Modal';
+import {
+  BarcodeScannerModal,
+  INDIAN_AUTOFILL_SAMPLES
+} from '../components/BarcodeScannerModal';
 
 const emptyForm = {
   name: '',
@@ -56,6 +61,9 @@ export const InventoryPage: React.FC = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [form, setForm] = useState(emptyForm);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [lookupBanner, setLookupBanner] = useState<string | null>(null);
+  const [isLookingUp, setIsLookingUp] = useState(false);
 
   const [adjustProduct, setAdjustProduct] = useState<Product | null>(null);
   const [adjustForm, setAdjustForm] = useState({
@@ -163,6 +171,7 @@ export const InventoryPage: React.FC = () => {
 
   const openAdd = () => {
     setErrorMsg(null);
+    setLookupBanner(null);
     setEditing(null);
     setForm(emptyForm);
     setFormOpen(true);
@@ -170,6 +179,7 @@ export const InventoryPage: React.FC = () => {
 
   const openEdit = (p: Product) => {
     setErrorMsg(null);
+    setLookupBanner(null);
     setEditing(p);
     setForm({
       name: p.name,
@@ -185,6 +195,54 @@ export const InventoryPage: React.FC = () => {
       minStock: p.minStock
     });
     setFormOpen(true);
+  };
+
+  const handleBarcodeLookup = async (code: string) => {
+    setErrorMsg(null);
+    setIsLookingUp(true);
+    try {
+      const res = await api.get(`/products/lookup-external/${encodeURIComponent(code)}`);
+      const info = res.data;
+      if (info.foundInShop && info.product) {
+        const p: Product = info.product;
+        setEditing(p);
+        setForm({
+          name: p.name,
+          sku: p.sku,
+          barcode: p.barcode || code,
+          category: p.category,
+          unit: p.unit,
+          costPrice: p.costPrice,
+          sellingPrice: p.sellingPrice,
+          mrp: p.mrp,
+          gstRate: p.gstRate,
+          stock: p.stock,
+          minStock: p.minStock
+        });
+        setLookupBanner('Already in your shop catalog — edit stock or details below');
+      } else {
+        setEditing(null);
+        setForm({
+          name: info.suggestion.name || '',
+          sku: info.suggestion.sku || '',
+          barcode: info.suggestion.barcode || code,
+          category: info.suggestion.category || PRODUCT_CATEGORIES[0],
+          unit: info.suggestion.unit || 'pcs',
+          costPrice: info.suggestion.costPrice || 0,
+          sellingPrice: info.suggestion.sellingPrice || 0,
+          mrp: info.suggestion.mrp || 0,
+          gstRate: info.suggestion.gstRate ?? 5,
+          stock: info.suggestion.stock || 10,
+          minStock: info.suggestion.minStock || 5
+        });
+        setLookupBanner(info.sourceLabel || 'Product details auto-filled from barcode');
+      }
+      setFormOpen(true);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not look up barcode');
+    } finally {
+      setIsLookingUp(false);
+    }
   };
 
   const products = data?.products || [];
@@ -231,6 +289,16 @@ export const InventoryPage: React.FC = () => {
               )}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            disabled={isLookingUp}
+            className="btn-secondary h-9 px-3.5 text-xs"
+          >
+            <ScanBarcode className="w-4 h-4 text-ochre" strokeWidth={1.5} />
+            <span>{isLookingUp ? t('scan.lookingUp') : t('inv.scanToAdd')}</span>
+          </button>
 
           <button type="button" onClick={openAdd} className="btn-primary h-9 px-3.5 text-xs">
             <Plus className="w-4 h-4" strokeWidth={1.75} />
@@ -668,6 +736,11 @@ export const InventoryPage: React.FC = () => {
           }}
           className="space-y-4"
         >
+          {lookupBanner && (
+            <div className="px-3.5 py-2.5 rounded-lg bg-ochre-soft/70 border border-ochre/25 text-ochre-dark text-xs font-medium">
+              {lookupBanner}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="sm:col-span-2">
               <label className="block text-xs text-ink-secondary mb-1">Product name</label>
@@ -916,6 +989,13 @@ export const InventoryPage: React.FC = () => {
           )}
         </div>
       </Modal>
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDetected={handleBarcodeLookup}
+        quickSamples={INDIAN_AUTOFILL_SAMPLES}
+      />
     </div>
   );
 };

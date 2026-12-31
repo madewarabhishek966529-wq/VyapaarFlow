@@ -19,6 +19,9 @@ import {
 } from 'lucide-react';
 import {
   calculateBillTotals,
+  GST_SLABS,
+  PRODUCT_CATEGORIES,
+  UNITS,
   type Customer,
   type PaymentMode,
   type Product,
@@ -30,7 +33,10 @@ import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { useDevice } from '../context/DeviceContext';
-import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
+import {
+  BarcodeScannerModal,
+  INDIAN_AUTOFILL_SAMPLES
+} from '../components/BarcodeScannerModal';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { Modal } from '../components/Modal';
 
@@ -89,6 +95,20 @@ export const BillingPage: React.FC = () => {
   const [newCust, setNewCust] = useState({ name: '', mobile: '', address: '' });
   const [mobileCartSheetOpen, setMobileCartSheetOpen] = useState(false);
   const [fullScreenQrOpen, setFullScreenQrOpen] = useState(false);
+  const [scannedNewProduct, setScannedNewProduct] = useState<{
+    sourceLabel: string;
+    name: string;
+    sku: string;
+    barcode: string;
+    category: string;
+    unit: string;
+    costPrice: number;
+    sellingPrice: number;
+    mrp: number;
+    gstRate: number;
+    stock: number;
+    minStock: number;
+  } | null>(null);
 
   const [receiptState, setReceiptState] = useState<{
     open: boolean;
@@ -320,7 +340,41 @@ export const BillingPage: React.FC = () => {
     );
   };
 
+  const createScannedProductMutation = useMutation({
+    mutationFn: async () => {
+      if (!scannedNewProduct) throw new Error('No product details');
+      const sell = Number(scannedNewProduct.sellingPrice) || 0;
+      const res = await api.post<{ success: boolean; data: Product }>('/products', {
+        name: scannedNewProduct.name.trim(),
+        sku: scannedNewProduct.sku.trim().toUpperCase(),
+        barcode: scannedNewProduct.barcode.trim(),
+        category: scannedNewProduct.category,
+        unit: scannedNewProduct.unit,
+        costPrice: Number(scannedNewProduct.costPrice) || Math.round(sell * 0.85),
+        sellingPrice: sell,
+        mrp: Number(scannedNewProduct.mrp) || sell,
+        gstRate: Number(scannedNewProduct.gstRate) || 0,
+        stock: Math.max(1, Number(scannedNewProduct.stock) || 10),
+        minStock: Math.max(1, Number(scannedNewProduct.minStock) || 5)
+      });
+      return res.data;
+    },
+    onSuccess: (created) => {
+      setScannedNewProduct(null);
+      addProductToCart(created);
+      [
+        'products-catalog',
+        'products-inventory',
+        'products-alerts',
+        'analytics-overview',
+        'store-profile'
+      ].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
+    },
+    onError: (err: any) => setFeedback(err.message)
+  });
+
   const handleBarcodeDetected = async (code: string) => {
+    setFeedback(null);
     try {
       const local = products.find(
         (p) => p.barcode === code || p.sku.toLowerCase() === code.toLowerCase()
@@ -329,10 +383,28 @@ export const BillingPage: React.FC = () => {
         addProductToCart(local);
         return;
       }
-      const res = await api.get(`/products/barcode/${encodeURIComponent(code)}`);
-      if (res.data) addProductToCart(res.data);
+      const res = await api.get(`/products/lookup-external/${encodeURIComponent(code)}`);
+      const info = res.data;
+      if (info.foundInShop && info.product) {
+        addProductToCart(info.product);
+      } else {
+        setScannedNewProduct({
+          sourceLabel: info.sourceLabel || 'Auto-filled from barcode',
+          name: info.suggestion.name || '',
+          sku: info.suggestion.sku || '',
+          barcode: info.suggestion.barcode || code,
+          category: info.suggestion.category || PRODUCT_CATEGORIES[0],
+          unit: info.suggestion.unit || 'pcs',
+          costPrice: info.suggestion.costPrice || 0,
+          sellingPrice: info.suggestion.sellingPrice || 0,
+          mrp: info.suggestion.mrp || 0,
+          gstRate: info.suggestion.gstRate ?? 5,
+          stock: info.suggestion.stock || 10,
+          minStock: info.suggestion.minStock || 5
+        });
+      }
     } catch (err: any) {
-      setFeedback(err.message || `No product matched code ${code}`);
+      setFeedback(err.message || `Could not read barcode ${code}`);
     }
   };
 
@@ -1284,11 +1356,152 @@ export const BillingPage: React.FC = () => {
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onDetected={handleBarcodeDetected}
-        quickSamples={products
-          .filter((p) => p.barcode && p.stock > 0)
-          .slice(0, 4)
-          .map((p) => ({ name: p.name, barcode: p.barcode! }))}
+        quickSamples={[
+          ...products
+            .filter((p) => p.barcode && p.stock > 0)
+            .slice(0, 2)
+            .map((p) => ({ name: p.name, barcode: p.barcode!, tag: 'In shop' })),
+          ...INDIAN_AUTOFILL_SAMPLES.slice(0, 3)
+        ]}
       />
+
+      {/* Auto-Filled New Product Modal when scanning an unknown barcode at the counter */}
+      <Modal
+        open={!!scannedNewProduct}
+        onClose={() => setScannedNewProduct(null)}
+        title={t('voice.newProductTitle')}
+        subtitle={scannedNewProduct?.sourceLabel}
+        maxWidth="max-w-lg"
+      >
+        {scannedNewProduct && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              createScannedProductMutation.mutate();
+            }}
+            className="space-y-4"
+          >
+            <div className="grid grid-cols-2 gap-3">
+              <div className="col-span-2">
+                <label className="block text-xs text-ink-secondary mb-1">Product name</label>
+                <input
+                  type="text"
+                  required
+                  value={scannedNewProduct.name}
+                  onChange={(e) =>
+                    setScannedNewProduct((p) => (p ? { ...p, name: e.target.value } : p))
+                  }
+                  className="khata-input"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-ink-secondary mb-1">Barcode</label>
+                <input
+                  type="text"
+                  value={scannedNewProduct.barcode}
+                  onChange={(e) =>
+                    setScannedNewProduct((p) => (p ? { ...p, barcode: e.target.value } : p))
+                  }
+                  className="khata-input font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-ink-secondary mb-1">SKU</label>
+                <input
+                  type="text"
+                  required
+                  value={scannedNewProduct.sku}
+                  onChange={(e) =>
+                    setScannedNewProduct((p) => (p ? { ...p, sku: e.target.value } : p))
+                  }
+                  className="khata-input font-mono uppercase"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-ink-secondary mb-1">Selling price (₹)</label>
+                <input
+                  type="number"
+                  min={1}
+                  step="0.01"
+                  required
+                  autoFocus
+                  value={scannedNewProduct.sellingPrice || ''}
+                  onChange={(e) =>
+                    setScannedNewProduct((p) =>
+                      p ? { ...p, sellingPrice: Number(e.target.value) } : p
+                    )
+                  }
+                  className="khata-input font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-ink-secondary mb-1">Opening stock</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={scannedNewProduct.stock}
+                  onChange={(e) =>
+                    setScannedNewProduct((p) => (p ? { ...p, stock: Number(e.target.value) } : p))
+                  }
+                  className="khata-input font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-ink-secondary mb-1">Unit</label>
+                <select
+                  value={scannedNewProduct.unit}
+                  onChange={(e) =>
+                    setScannedNewProduct((p) => (p ? { ...p, unit: e.target.value } : p))
+                  }
+                  className="khata-select w-full"
+                >
+                  {UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-ink-secondary mb-1">GST %</label>
+                <select
+                  value={scannedNewProduct.gstRate}
+                  onChange={(e) =>
+                    setScannedNewProduct((p) =>
+                      p ? { ...p, gstRate: Number(e.target.value) } : p
+                    )
+                  }
+                  className="khata-select w-full font-mono"
+                >
+                  {GST_SLABS.map((g) => (
+                    <option key={g} value={g}>
+                      {g}%
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-khata-rule">
+              <button
+                type="button"
+                onClick={() => setScannedNewProduct(null)}
+                className="btn-secondary"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={createScannedProductMutation.isPending}
+                className="btn-primary"
+              >
+                {t('voice.saveAndAdd')}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       <ReceiptModal
         open={receiptState.open}

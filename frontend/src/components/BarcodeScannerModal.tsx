@@ -8,13 +8,24 @@ interface BarcodeScannerModalProps {
   open: boolean;
   onClose: () => void;
   onDetected: (code: string) => void;
-  quickSamples?: { name: string; barcode: string }[];
+  title?: string;
+  subtitle?: string;
+  quickSamples?: { name: string; barcode: string; tag?: string }[];
 }
+
+export const INDIAN_AUTOFILL_SAMPLES: { name: string; barcode: string; tag: string }[] = [
+  { name: 'Britannia Good Day 200g', barcode: '8901063162211', tag: 'New 890' },
+  { name: 'Dettol Original Soap 125g', barcode: '8901396315001', tag: 'New 890' },
+  { name: 'Brooke Bond Red Label 500g', barcode: '8901030704222', tag: 'New 890' },
+  { name: 'Amul Taaza Milk 1L', barcode: '8901262150118', tag: 'New 890' }
+];
 
 export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   open,
   onClose,
   onDetected,
+  title,
+  subtitle,
   quickSamples = []
 }) => {
   const { t } = useLanguage();
@@ -28,25 +39,36 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     let controls: { stop: () => void } | null = null;
     setCameraError(null);
 
+    const handleResult = (result: any) => {
+      if (result && active) {
+        const code = result.getText();
+        controls?.stop();
+        onDetected(code);
+        onClose();
+      }
+    };
+
     const start = async () => {
       try {
         const reader = new BrowserMultiFormatReader();
         if (!videoRef.current) return;
-        controls = await reader.decodeFromVideoDevice(
-          undefined,
-          videoRef.current,
-          (result) => {
-            if (result && active) {
-              const code = result.getText();
-              controls?.stop();
-              onDetected(code);
-              onClose();
-            }
-          }
-        );
+        try {
+          // Prefer rear camera on mobile devices for scanning packaged Indian goods
+          controls = await reader.decodeFromConstraints(
+            { video: { facingMode: { ideal: 'environment' } } },
+            videoRef.current,
+            handleResult
+          );
+        } catch {
+          controls = await reader.decodeFromVideoDevice(
+            undefined,
+            videoRef.current,
+            handleResult
+          );
+        }
       } catch {
         if (active) {
-          setCameraError('Camera unavailable on this device. Enter a barcode or tap a quick item below.');
+          setCameraError(t('scan.cameraFallback'));
         }
       }
     };
@@ -57,7 +79,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       active = false;
       controls?.stop();
     };
-  }, [open, onDetected, onClose]);
+  }, [open, onDetected, onClose, t]);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,8 +93,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     <Modal
       open={open}
       onClose={onClose}
-      title={t('bill.scanBarcode')}
-      subtitle="Point camera at product barcode or type SKU / EAN code"
+      title={title || t('scan.title')}
+      subtitle={subtitle || t('scan.subtitle')}
       maxWidth="max-w-md"
     >
       <div className="space-y-4">
@@ -84,7 +106,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               <p className="text-xs text-ink-secondary">{cameraError}</p>
             </div>
           ) : (
-            <div className="pointer-events-none absolute inset-6 border-2 border-ochre/80 rounded-lg" />
+            <div className="pointer-events-none absolute inset-6 border-2 border-ochre/85 rounded-lg" />
           )}
         </div>
 
@@ -98,20 +120,20 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               type="text"
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
-              placeholder="8901725111011 or ATT-10K"
+              placeholder="8901063162211 (EAN-13 / QR)"
               className="khata-input pl-9 font-mono"
             />
           </div>
           <button type="submit" className="btn-primary">
-            {t('common.add')}
+            {t('scan.lookup')}
           </button>
         </form>
 
         {quickSamples.length > 0 && (
           <div className="pt-2 border-t border-khata-rule">
-            <div className="text-xs text-ink-muted mb-2">Quick counter barcodes</div>
+            <div className="text-xs text-ink-muted mb-2">{t('scan.quickTest')}</div>
             <div className="grid grid-cols-1 gap-1.5">
-              {quickSamples.slice(0, 4).map((sample) => (
+              {quickSamples.slice(0, 5).map((sample) => (
                 <button
                   key={sample.barcode}
                   type="button"
@@ -119,10 +141,17 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                     onDetected(sample.barcode);
                     onClose();
                   }}
-                  className="h-9 px-3 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-between text-xs text-left transition-colors"
+                  className="h-9 px-3 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-between gap-2 text-xs text-left transition-colors"
                 >
-                  <span className="text-ink-primary truncate pr-2">{sample.name}</span>
-                  <span className="font-mono text-ink-muted shrink-0">{sample.barcode}</span>
+                  <span className="text-ink-primary truncate">{sample.name}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {sample.tag && (
+                      <span className="px-1.5 py-0.5 rounded bg-ochre-soft text-ochre-dark text-[10px] font-medium">
+                        {sample.tag}
+                      </span>
+                    )}
+                    <span className="font-mono text-ink-muted">{sample.barcode}</span>
+                  </div>
                 </button>
               ))}
             </div>

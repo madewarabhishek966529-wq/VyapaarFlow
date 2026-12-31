@@ -5,6 +5,7 @@ import {
   stockAdjustSchema
 } from '@vyapaarflow/shared';
 import { Product, StockMovement, Store, Supplier, isValidObjectId } from '../models';
+import { lookupExternalBarcode } from '../services/barcodeLookup';
 
 const router = Router();
 
@@ -66,6 +67,54 @@ router.get('/barcode/:code', async (req, res, next) => {
       return;
     }
     res.json({ success: true, data: product });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Scans barcode or QR code -> checks shop catalog first, then auto-fills from GS1 India / Open Food Facts
+router.get('/lookup-external/:code', async (req, res, next) => {
+  try {
+    const code = decodeURIComponent(req.params.code).trim();
+    if (!code) {
+      res.status(400).json({ success: false, message: 'Barcode or QR payload is required' });
+      return;
+    }
+
+    const existing = await Product.findOne({
+      storeId: req.storeId,
+      isActive: true,
+      $or: [{ barcode: code }, { sku: code.toUpperCase() }]
+    }).lean();
+
+    if (existing) {
+      res.json({
+        success: true,
+        data: {
+          foundInShop: true,
+          source: 'shop',
+          sourceLabel: 'Found in your shop inventory',
+          product: existing,
+          suggestion: {
+            barcode: existing.barcode || code,
+            sku: existing.sku,
+            name: existing.name,
+            category: existing.category,
+            unit: existing.unit,
+            costPrice: existing.costPrice,
+            sellingPrice: existing.sellingPrice,
+            mrp: existing.mrp,
+            gstRate: existing.gstRate,
+            stock: existing.stock,
+            minStock: existing.minStock
+          }
+        }
+      });
+      return;
+    }
+
+    const result = await lookupExternalBarcode(code);
+    res.json({ success: true, data: result });
   } catch (err) {
     next(err);
   }
