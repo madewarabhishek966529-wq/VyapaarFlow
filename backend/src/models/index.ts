@@ -211,6 +211,33 @@ const ExpenseSchema = new Schema(
 );
 ExpenseSchema.index({ storeId: 1, date: -1 });
 
+const GallaClosingSchema = new Schema(
+  {
+    storeId: { type: Schema.Types.ObjectId, ref: 'Store', required: true, index: true },
+    date: { type: String, required: true },
+    openingCash: { type: Number, required: true, min: 0 },
+    cashSales: { type: Number, required: true, min: 0 },
+    udhaarCashIn: { type: Number, required: true, min: 0 },
+    cashExpenses: { type: Number, required: true, min: 0 },
+    supplierCashOut: { type: Number, required: true, min: 0 },
+    expectedCash: { type: Number, required: true },
+    denominations: {
+      n500: { type: Number, default: 0 },
+      n200: { type: Number, default: 0 },
+      n100: { type: Number, default: 0 },
+      n50: { type: Number, default: 0 },
+      n20: { type: Number, default: 0 },
+      n10: { type: Number, default: 0 },
+      coins: { type: Number, default: 0 }
+    },
+    countedCash: { type: Number, required: true, min: 0 },
+    difference: { type: Number, required: true },
+    note: { type: String, default: '' }
+  },
+  { timestamps: { createdAt: true, updatedAt: false } }
+);
+GallaClosingSchema.index({ storeId: 1, createdAt: -1 });
+
 export const Store = mongoose.model('Store', StoreSchema);
 export const Product = mongoose.model('Product', ProductSchema);
 export const StockMovement = mongoose.model('StockMovement', StockMovementSchema);
@@ -220,6 +247,7 @@ export const Sale = mongoose.model('Sale', SaleSchema);
 export const Supplier = mongoose.model('Supplier', SupplierSchema);
 export const SupplierTransaction = mongoose.model('SupplierTransaction', SupplierTransactionSchema);
 export const Expense = mongoose.model('Expense', ExpenseSchema);
+export const GallaClosing = mongoose.model('GallaClosing', GallaClosingSchema);
 
 export function isValidObjectId(id: string): boolean {
   return Types.ObjectId.isValid(id);

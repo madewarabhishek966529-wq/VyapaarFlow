@@ -13,6 +13,7 @@ import type { Product, Supplier, SupplierTransaction } from '@vyapaarflow/shared
 import { api } from '../lib/api';
 import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useDevice } from '../context/DeviceContext';
 import { Modal } from '../components/Modal';
 
 interface PurchaseLine {
@@ -23,6 +24,7 @@ interface PurchaseLine {
 
 export const SuppliersPage: React.FC = () => {
   const { t } = useLanguage();
+  const { isPhoneUI } = useDevice();
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
@@ -90,7 +92,9 @@ export const SuppliersPage: React.FC = () => {
       'products-catalog',
       'products-inventory',
       'products-alerts',
-      'analytics-overview'
+      'analytics-overview',
+      'reorder-copilot',
+      'galla-today'
     ].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
   };
 
@@ -230,7 +234,71 @@ export const SuppliersPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Suppliers Table */}
+      {/* Suppliers Directory (Phone Action Cards vs PC Table) */}
+      {isPhoneUI ? (
+        <div className="space-y-3">
+          {suppliers.map((sup) => (
+            <div key={sup._id} className="khata-card p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-ink-primary">{sup.name}</div>
+                  <div className="text-xs font-mono text-ink-muted mt-0.5">
+                    {sup.mobile}
+                    {sup.contactPerson ? ` · ${sup.contactPerson}` : ''}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  {sup.payableBalance > 0 ? (
+                    <div className="text-base font-mono font-medium text-ochre-dark">
+                      {formatINR(sup.payableBalance)}
+                    </div>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded bg-forest-soft text-forest text-xs">
+                      {t('sup.clear')}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-khata-rule">
+                <button
+                  type="button"
+                  onClick={() => openPurchaseModal(sup)}
+                  className="btn-secondary h-10 text-xs"
+                >
+                  <PackagePlus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{t('sup.recordPurchase')}</span>
+                </button>
+                {sup.payableBalance > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaySupplier(sup);
+                      setPayForm({
+                        amount: String(sup.payableBalance),
+                        paymentMode: 'UPI',
+                        note: ''
+                      });
+                    }}
+                    className="btn-primary h-10 text-xs"
+                  >
+                    <IndianRupee className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>{t('sup.paySupplier')}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setLedgerSupplier(sup)}
+                    className="btn-secondary h-10 text-xs"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>{t('sup.viewHistory')}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
       <div className="khata-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
@@ -342,6 +410,7 @@ export const SuppliersPage: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
 
       {/* Add / Edit Supplier Modal */}
       <Modal

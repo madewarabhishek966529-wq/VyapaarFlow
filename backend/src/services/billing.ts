@@ -107,3 +107,29 @@ export function buildWhatsAppReminder(
 
   return { message, whatsappUrl, upiLink };
 }
+
+export function buildSupplierWhatsAppPO(
+  store: any,
+  supplierName: string,
+  supplierMobile: string,
+  items: { productName: string; suggestedQty: number; unit: string }[],
+  lang: AppLanguage = 'en'
+): { whatsappMessage: string; whatsappUrl: string } {
+  const lines = items.map((i, idx) => `${idx + 1}. ${i.productName} — ${i.suggestedQty} ${i.unit}`);
+  let whatsappMessage: string;
+  if (lang === 'hi') {
+    whatsappMessage = `नमस्ते ${supplierName},\n${store.name} के लिए नया स्टॉक ऑर्डर:\n${lines.join('\n')}\nकृपया डिलीवरी समय बताएं। धन्यवाद।`;
+  } else if (lang === 'mr') {
+    whatsappMessage = `नमस्कार ${supplierName},\n${store.name} साठी पुढील माल ऑर्डर:\n${lines.join('\n')}\nकृपया डिलिव्हरी वेळ कळवा. धन्यवाद.`;
+  } else {
+    whatsappMessage = `Namaste ${supplierName},\nStock reorder from ${store.name}:\n${lines.join('\n')}\nPlease confirm availability and delivery time. Thank you.`;
+  }
+
+  const digits = String(supplierMobile || '').replace(/\D/g, '');
+  const phone = digits.length === 10 ? `91${digits}` : digits;
+  const whatsappUrl = phone
+    ? `https://wa.me/${phone}?text=${encodeURIComponent(whatsappMessage)}`
+    : `https://wa.me/?text=${encodeURIComponent(whatsappMessage)}`;
+
+  return { whatsappMessage, whatsappUrl };
+}

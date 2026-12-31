@@ -3,6 +3,7 @@ import type { SaleItem } from './types';
 export * from './constants';
 export * from './types';
 export * from './schemas';
+export * from './voiceParser';
 
 export interface BillLineInput {
   productId: string;

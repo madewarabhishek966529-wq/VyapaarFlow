@@ -233,3 +233,93 @@ export interface AnalyticsOverview {
   topProducts: { productName: string; quantity: number; revenue: number }[];
   recentSales: Sale[];
 }
+
+export interface GallaDenominations {
+  n500: number;
+  n200: number;
+  n100: number;
+  n50: number;
+  n20: number;
+  n10: number;
+  coins: number;
+}
+
+export interface GallaClosing {
+  _id: string;
+  storeId: string;
+  date: string;
+  openingCash: number;
+  cashSales: number;
+  udhaarCashIn: number;
+  cashExpenses: number;
+  supplierCashOut: number;
+  expectedCash: number;
+  denominations: GallaDenominations;
+  countedCash: number;
+  difference: number;
+  note?: string;
+  createdAt: string;
+}
+
+export interface GallaTodaySummary {
+  date: string;
+  suggestedOpeningCash: number;
+  cashSales: number;
+  udhaarCashIn: number;
+  cashExpenses: number;
+  supplierCashOut: number;
+  netCashMovement: number;
+  history: GallaClosing[];
+}
+
+export interface ReorderItem {
+  productId: string;
+  productName: string;
+  sku: string;
+  unit: string;
+  currentStock: number;
+  minStock: number;
+  avgDailySales: number;
+  daysLeft: number | null;
+  suggestedQty: number;
+  costPrice: number;
+  estimatedCost: number;
+  supplierId?: string;
+  supplierName: string;
+  supplierMobile?: string;
+}
+
+export interface SupplierReorderGroup {
+  supplierId: string;
+  supplierName: string;
+  supplierMobile: string;
+  estimatedTotal: number;
+  items: ReorderItem[];
+  whatsappMessage: string;
+  whatsappUrl: string;
+}
+
+export interface DeadStockItem {
+  productId: string;
+  productName: string;
+  sku: string;
+  stock: number;
+  unit: string;
+  stockValue: number;
+  daysSinceLastSale: number;
+}
+
+export interface ReorderCopilotData {
+  urgentItems: ReorderItem[];
+  supplierGroups: SupplierReorderGroup[];
+  deadStock: DeadStockItem[];
+  totalDeadStockValue: number;
+}
+
+export interface UdhaarQueueItem {
+  customer: Customer;
+  daysPending: number;
+  lastActivityDate: string;
+  riskLevel: 'PROMPT' | 'FOLLOW_UP' | 'OVERDUE';
+}
+

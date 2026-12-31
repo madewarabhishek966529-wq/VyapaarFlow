@@ -1,6 +1,24 @@
 import { Router } from 'express';
-import { expenseSchema, GST_SLABS } from '@vyapaarflow/shared';
-import { Customer, Expense, Product, Sale, Supplier, isValidObjectId } from '../models';
+import {
+  expenseSchema,
+  gallaCloseSchema,
+  GST_SLABS,
+  LANGUAGES,
+  type AppLanguage
+} from '@vyapaarflow/shared';
+import {
+  Customer,
+  Expense,
+  GallaClosing,
+  Product,
+  Sale,
+  Store,
+  Supplier,
+  SupplierTransaction,
+  UdhaarEntry,
+  isValidObjectId
+} from '../models';
+import { buildSupplierWhatsAppPO } from '../services/billing';
 
 const router = Router();
 
@@ -273,6 +291,243 @@ router.delete('/expenses/:id', async (req, res, next) => {
       return;
     }
     res.json({ success: true, message: 'Expense removed' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Smart Reorder Copilot: predicts stock-out days, groups by supplier for 1-tap WhatsApp POs, and flags dead stock
+router.get('/analytics/reorder', async (req, res, next) => {
+  try {
+    const windowDays = 30;
+    const since = new Date(Date.now() - windowDays * 86400_000);
+    const [store, products, sales, suppliers] = await Promise.all([
+      Store.findById(req.storeId).lean(),
+      Product.find({ storeId: req.storeId, isActive: true }).lean(),
+      Sale.find({
+        storeId: req.storeId,
+        status: 'COMPLETED',
+        createdAt: { $gte: since }
+      }).lean(),
+      Supplier.find({ storeId: req.storeId }).lean()
+    ]);
+
+    const rawLang = String(req.query.lang || store?.language || 'en');
+    const lang: AppLanguage = (LANGUAGES as readonly string[]).includes(rawLang)
+      ? (rawLang as AppLanguage)
+      : 'en';
+
+    const soldQtyMap = new Map<string, number>();
+    const lastSoldMap = new Map<string, number>();
+
+    for (const s of sales) {
+      const ts = new Date(s.createdAt).getTime();
+      for (const item of s.items) {
+        const pid = item.productId.toString();
+        soldQtyMap.set(pid, (soldQtyMap.get(pid) || 0) + item.quantity);
+        if (!lastSoldMap.has(pid) || ts > lastSoldMap.get(pid)!) {
+          lastSoldMap.set(pid, ts);
+        }
+      }
+    }
+
+    const supMap = new Map(suppliers.map((s) => [s._id.toString(), s]));
+    const now = Date.now();
+
+    const urgentItems: any[] = [];
+    const deadStock: any[] = [];
+
+    for (const p of products) {
+      const pid = p._id.toString();
+      const totalSold = soldQtyMap.get(pid) || 0;
+      const avgDailySales = Math.round((totalSold / windowDays) * 100) / 100;
+      const daysLeft = avgDailySales > 0 ? Math.floor(p.stock / avgDailySales) : null;
+
+      if (p.stock <= p.minStock || (daysLeft !== null && daysLeft <= 7)) {
+        const targetStock = Math.max(p.minStock * 2, Math.ceil(avgDailySales * 14), 10);
+        const suggestedQty = Math.max(5, targetStock - p.stock);
+        const sup = p.supplierId ? supMap.get(p.supplierId.toString()) : undefined;
+        urgentItems.push({
+          productId: pid,
+          productName: p.name,
+          sku: p.sku,
+          unit: p.unit,
+          currentStock: p.stock,
+          minStock: p.minStock,
+          avgDailySales,
+          daysLeft,
+          suggestedQty,
+          costPrice: p.costPrice,
+          estimatedCost: Math.round(suggestedQty * p.costPrice * 100) / 100,
+          supplierId: sup?._id?.toString() || 'unassigned',
+          supplierName: sup?.name || p.supplierName || 'General Wholesaler',
+          supplierMobile: sup?.mobile || ''
+        });
+      }
+
+      // Flag items with significant stock and zero sales in last 14+ days
+      const lastSoldTs = lastSoldMap.get(pid);
+      const daysSinceLastSale = lastSoldTs
+        ? Math.floor((now - lastSoldTs) / 86400_000)
+        : Math.max(14, Math.floor((now - new Date(p.createdAt).getTime()) / 86400_000));
+      if (p.stock > 0 && totalSold === 0) {
+        deadStock.push({
+          productId: pid,
+          productName: p.name,
+          sku: p.sku,
+          stock: p.stock,
+          unit: p.unit,
+          stockValue: Math.round(p.stock * p.costPrice * 100) / 100,
+          daysSinceLastSale
+        });
+      }
+    }
+
+    urgentItems.sort((a, b) => {
+      if (a.currentStock === 0 && b.currentStock > 0) return -1;
+      if (b.currentStock === 0 && a.currentStock > 0) return 1;
+      return (a.daysLeft ?? 999) - (b.daysLeft ?? 999) || a.currentStock - b.currentStock;
+    });
+
+    deadStock.sort((a, b) => b.stockValue - a.stockValue);
+
+    const groupMap = new Map<string, any>();
+    for (const item of urgentItems) {
+      const key = item.supplierId;
+      if (!groupMap.has(key)) {
+        groupMap.set(key, {
+          supplierId: key,
+          supplierName: item.supplierName,
+          supplierMobile: item.supplierMobile || '',
+          estimatedTotal: 0,
+          items: []
+        });
+      }
+      const g = groupMap.get(key);
+      g.items.push(item);
+      g.estimatedTotal = Math.round((g.estimatedTotal + item.estimatedCost) * 100) / 100;
+    }
+
+    const supplierGroups = Array.from(groupMap.values()).map((g) => {
+      const po = buildSupplierWhatsAppPO(store || { name: 'VyapaarFlow Store' }, g.supplierName, g.supplierMobile, g.items, lang);
+      return { ...g, ...po };
+    });
+
+    res.json({
+      success: true,
+      data: {
+        urgentItems,
+        supplierGroups,
+        deadStock,
+        totalDeadStockValue: Math.round(deadStock.reduce((s, d) => s + d.stockValue, 0) * 100) / 100
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Nightly Galla (Cash Drawer) live tally + closing history
+async function computeTodayCashFlows(storeId: string) {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+
+  const [todaySales, todayUdhaarCash, todayCashExpenses, todaySupplierCash] = await Promise.all([
+    Sale.find({
+      storeId,
+      status: 'COMPLETED',
+      createdAt: { $gte: start },
+      paymentMode: { $in: ['CASH', 'SPLIT'] }
+    }).lean(),
+    UdhaarEntry.find({
+      storeId,
+      type: 'PAYMENT',
+      paymentMode: 'CASH',
+      createdAt: { $gte: start }
+    }).lean(),
+    Expense.find({
+      storeId,
+      paymentMode: 'CASH',
+      date: { $gte: start }
+    }).lean(),
+    SupplierTransaction.find({
+      storeId,
+      paymentMode: 'CASH',
+      createdAt: { $gte: start }
+    }).lean()
+  ]);
+
+  const cashSales = Math.round(todaySales.reduce((s, x) => s + (x.paidAmount || 0), 0) * 100) / 100;
+  const udhaarCashIn = Math.round(todayUdhaarCash.reduce((s, x) => s + (x.amount || 0), 0) * 100) / 100;
+  const cashExpenses = Math.round(todayCashExpenses.reduce((s, x) => s + (x.amount || 0), 0) * 100) / 100;
+  const supplierCashOut = Math.round(todaySupplierCash.reduce((s, x) => s + (x.paidAmount || 0), 0) * 100) / 100;
+
+  return {
+    date: toIsoDay(new Date()),
+    cashSales,
+    udhaarCashIn,
+    cashExpenses,
+    supplierCashOut,
+    netCashMovement: Math.round((cashSales + udhaarCashIn - cashExpenses - supplierCashOut) * 100) / 100
+  };
+}
+
+router.get('/galla/today', async (req, res, next) => {
+  try {
+    const [flows, history] = await Promise.all([
+      computeTodayCashFlows(req.storeId),
+      GallaClosing.find({ storeId: req.storeId }).sort({ createdAt: -1 }).limit(15).lean()
+    ]);
+
+    const suggestedOpeningCash = history[0]?.countedCash ?? 2000;
+    res.json({
+      success: true,
+      data: {
+        ...flows,
+        suggestedOpeningCash,
+        history
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/galla/close', async (req, res, next) => {
+  try {
+    const payload = gallaCloseSchema.parse(req.body);
+    const flows = await computeTodayCashFlows(req.storeId);
+    const d = payload.denominations;
+    const countedCash =
+      Math.round(
+        (d.n500 * 500 +
+          d.n200 * 200 +
+          d.n100 * 100 +
+          d.n50 * 50 +
+          d.n20 * 20 +
+          d.n10 * 10 +
+          d.coins) *
+          100
+      ) / 100;
+    const expectedCash = Math.round((payload.openingCash + flows.netCashMovement) * 100) / 100;
+    const difference = Math.round((countedCash - expectedCash) * 100) / 100;
+
+    const record = await GallaClosing.create({
+      storeId: req.storeId,
+      date: flows.date,
+      openingCash: payload.openingCash,
+      cashSales: flows.cashSales,
+      udhaarCashIn: flows.udhaarCashIn,
+      cashExpenses: flows.cashExpenses,
+      supplierCashOut: flows.supplierCashOut,
+      expectedCash,
+      denominations: d,
+      countedCash,
+      difference,
+      note: payload.note || ''
+    });
+
+    res.status(201).json({ success: true, data: record });
   } catch (err) {
     next(err);
   }

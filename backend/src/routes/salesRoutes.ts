@@ -35,6 +35,25 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+router.get('/customer/:customerId/last', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.customerId)) {
+      res.status(400).json({ success: false, message: 'Invalid customer ID' });
+      return;
+    }
+    const lastSale = await Sale.findOne({
+      storeId: req.storeId,
+      customerId: req.params.customerId,
+      status: 'COMPLETED'
+    })
+      .sort({ createdAt: -1 })
+      .lean();
+    res.json({ success: true, data: lastSale || null });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/:id/receipt', async (req, res, next) => {
   try {
     if (!isValidObjectId(req.params.id)) {

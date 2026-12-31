@@ -18,6 +18,7 @@ exports.calculateBillTotals = calculateBillTotals;
 __exportStar(require("./constants"), exports);
 __exportStar(require("./types"), exports);
 __exportStar(require("./schemas"), exports);
+__exportStar(require("./voiceParser"), exports);
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 /**
  * Computes Indian retail GST-inclusive line items, bill discount, round-off, and COGS.

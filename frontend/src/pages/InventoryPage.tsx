@@ -1,17 +1,29 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Plus, Search, ArrowUpDown, History, Pencil, Trash2 } from 'lucide-react';
+import {
+  Plus,
+  Search,
+  ArrowUpDown,
+  History,
+  Pencil,
+  Trash2,
+  ExternalLink,
+  Copy,
+  Check
+} from 'lucide-react';
 import {
   GST_SLABS,
   PRODUCT_CATEGORIES,
   UNITS,
   type Product,
+  type ReorderCopilotData,
   type StockMovement
 } from '@vyapaarflow/shared';
 import { api } from '../lib/api';
 import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useDevice } from '../context/DeviceContext';
 import { Modal } from '../components/Modal';
 
 const emptyForm = {
@@ -29,14 +41,17 @@ const emptyForm = {
 };
 
 export const InventoryPage: React.FC = () => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const { isPhoneUI } = useDevice();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
+  const activeTab = searchParams.get('tab') === 'reorder' ? 'reorder' : 'catalog';
   const stockFilter = (searchParams.get('filter') as 'all' | 'low' | 'out') || 'all';
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('All');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedSupId, setCopiedSupId] = useState<string | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
@@ -68,6 +83,17 @@ export const InventoryPage: React.FC = () => {
     }
   });
 
+  const { data: reorderData, isLoading: reorderLoading } = useQuery({
+    queryKey: ['reorder-copilot', language],
+    queryFn: async () => {
+      const res = await api.get<{ success: boolean; data: ReorderCopilotData }>(
+        `/analytics/reorder?lang=${language}`
+      );
+      return res.data;
+    },
+    enabled: activeTab === 'reorder'
+  });
+
   const { data: movements } = useQuery({
     queryKey: ['product-movements', historyProduct?._id],
     queryFn: async () => {
@@ -78,9 +104,14 @@ export const InventoryPage: React.FC = () => {
   });
 
   const invalidateAll = () => {
-    ['products-inventory', 'products-catalog', 'products-alerts', 'analytics-overview', 'store-profile'].forEach(
-      (key) => queryClient.invalidateQueries({ queryKey: [key] })
-    );
+    [
+      'products-inventory',
+      'products-catalog',
+      'products-alerts',
+      'analytics-overview',
+      'reorder-copilot',
+      'store-profile'
+    ].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
   };
 
   const saveMutation = useMutation({
@@ -108,12 +139,13 @@ export const InventoryPage: React.FC = () => {
   });
 
   const adjustMutation = useMutation({
-    mutationFn: () =>
-      api.post(`/products/${adjustProduct!._id}/adjust`, {
-        type: adjustForm.type,
-        quantity: Number(adjustForm.quantity) || 1,
-        note: adjustForm.note
-      }),
+    mutationFn: (vars?: { id: string; type: 'ADJUST_IN' | 'ADJUST_OUT'; quantity: number; note?: string }) => {
+      const targetId = vars?.id || adjustProduct!._id;
+      const body = vars
+        ? { type: vars.type, quantity: vars.quantity, note: vars.note || 'Quick shelf count' }
+        : { type: adjustForm.type, quantity: Number(adjustForm.quantity) || 1, note: adjustForm.note };
+      return api.post(`/products/${targetId}/adjust`, body);
+    },
     onSuccess: () => {
       setErrorMsg(null);
       setAdjustProduct(null);
@@ -156,21 +188,55 @@ export const InventoryPage: React.FC = () => {
   };
 
   const products = data?.products || [];
+  const lowTotal = (data?.lowStockCount ?? 0) + (data?.outOfStockCount ?? 0);
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
+    <div className="space-y-5">
+      {/* Header + Main Tab Switcher */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
+          <h1 className={`${isPhoneUI ? 'text-2xl' : 'text-[28px]'} leading-[1.15] font-medium text-ink-primary`}>
             {t('inv.title')}
           </h1>
           <p className="text-sm text-ink-secondary mt-1">{t('inv.subtitle')}</p>
         </div>
-        <button type="button" onClick={openAdd} className="btn-primary">
-          <Plus className="w-4 h-4" strokeWidth={1.75} />
-          <span>{t('inv.addProduct')}</span>
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
+            <button
+              type="button"
+              onClick={() => setSearchParams({})}
+              className={`h-8 px-3 rounded-md text-xs font-medium transition-colors ${
+                activeTab === 'catalog'
+                  ? 'bg-khata-card text-ink-primary shadow-khata'
+                  : 'text-ink-secondary'
+              }`}
+            >
+              {t('inv.filterAll')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSearchParams({ tab: 'reorder' })}
+              className={`h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                activeTab === 'reorder'
+                  ? 'bg-khata-card text-ink-primary shadow-khata'
+                  : 'text-ink-secondary'
+              }`}
+            >
+              <span>{t('reorder.tab')}</span>
+              {lowTotal > 0 && (
+                <span className="font-mono text-[11px] bg-vermilion-soft text-vermilion px-1.5 rounded">
+                  {lowTotal}
+                </span>
+              )}
+            </button>
+          </div>
+
+          <button type="button" onClick={openAdd} className="btn-primary h-9 px-3.5 text-xs">
+            <Plus className="w-4 h-4" strokeWidth={1.75} />
+            <span>{t('inv.addProduct')}</span>
+          </button>
+        </div>
       </div>
 
       {errorMsg && (
@@ -184,176 +250,409 @@ export const InventoryPage: React.FC = () => {
         </div>
       )}
 
-      {/* Filter Bar */}
-      <div className="khata-card p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
-          {[
-            { id: 'all', label: `${t('inv.filterAll')} (${data?.totalCount ?? 0})` },
-            { id: 'low', label: `${t('inv.filterLow')} (${(data?.lowStockCount ?? 0) + (data?.outOfStockCount ?? 0)})` },
-            { id: 'out', label: `${t('inv.filterOut')} (${data?.outOfStockCount ?? 0})` }
-          ].map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setSearchParams(f.id === 'all' ? {} : { filter: f.id })}
-              className={`h-8 px-3 rounded-md text-xs font-medium transition-colors ${
-                stockFilter === f.id
-                  ? 'bg-khata-card text-ink-primary shadow-khata'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
+      {activeTab === 'reorder' ? (
+        /* =============================================================
+           SMART REORDER COPILOT + WHATSAPP SUPPLIER POs + DEAD STOCK
+           ============================================================= */
+        <div className="space-y-6">
+          {reorderLoading || !reorderData ? (
+            <div className="py-16 text-center text-sm text-ink-muted">{t('common.loading')}</div>
+          ) : (
+            <>
+              {/* Grouped Supplier Purchase Order Cards */}
+              <div className="space-y-4">
+                {reorderData.supplierGroups.length === 0 ? (
+                  <div className="khata-card p-8 text-center text-sm text-ink-muted">
+                    Every shelf item has healthy stock coverage right now
+                  </div>
+                ) : (
+                  reorderData.supplierGroups.map((group) => (
+                    <div key={group.supplierId} className="khata-card overflow-hidden">
+                      <div className="px-5 py-4 border-b border-khata-rule bg-khata-raised/40 flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="text-base font-medium text-ink-primary">
+                            {group.supplierName}
+                          </div>
+                          <div className="text-xs font-mono text-ink-muted mt-0.5">
+                            {group.supplierMobile || 'No phone saved'} · Est. order{' '}
+                            <span className="text-ink-primary font-medium">
+                              {formatINR(group.estimatedTotal)}
+                            </span>
+                          </div>
+                        </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 justify-end">
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="khata-select h-9 text-xs"
-          >
-            <option value="All">{t('common.all')}</option>
-            {PRODUCT_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-          <div className="relative w-full sm:w-64">
-            <Search
-              className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
-              strokeWidth={1.5}
-            />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('common.search')}
-              className="khata-input h-9 pl-9"
-            />
-          </div>
-        </div>
-      </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await navigator.clipboard.writeText(group.whatsappMessage);
+                              setCopiedSupId(group.supplierId);
+                              setTimeout(() => setCopiedSupId(null), 2000);
+                            }}
+                            className="btn-secondary h-9 px-3 text-xs"
+                          >
+                            {copiedSupId === group.supplierId ? (
+                              <Check className="w-3.5 h-3.5 text-forest" strokeWidth={1.5} />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            )}
+                            <span>{copiedSupId === group.supplierId ? t('udhaar.copied') : 'Copy'}</span>
+                          </button>
+                          <a
+                            href={group.whatsappUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-primary h-9 px-3.5 text-xs bg-forest hover:bg-[#166534]"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            <span>{t('reorder.sendPo')}</span>
+                          </a>
+                        </div>
+                      </div>
 
-      {/* Product Table */}
-      <div className="khata-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead>
-              <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
-                <th className="py-3 px-5 font-medium">{t('inv.colProduct')}</th>
-                <th className="py-3 px-4 font-medium">{t('inv.colPrice')}</th>
-                <th className="py-3 px-4 font-medium text-right">{t('inv.colGst')}</th>
-                <th className="py-3 px-4 font-medium text-right">{t('inv.colStock')}</th>
-                <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-khata-rule">
-              {isLoading ? (
-                <tr>
-                  <td colSpan={5} className="py-10 text-center text-ink-muted">
-                    {t('common.loading')}
-                  </td>
-                </tr>
-              ) : products.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-10 text-center text-ink-muted">
-                    {t('common.empty')}
-                  </td>
-                </tr>
-              ) : (
-                products.map((p) => {
-                  const isOut = p.stock === 0;
-                  const isLow = p.stock > 0 && p.stock <= p.minStock;
-                  return (
-                    <tr key={p._id} className="hover:bg-khata-raised/35 transition-colors">
-                      <td className="py-3.5 px-5">
-                        <div className="font-medium text-ink-primary">{p.name}</div>
-                        <div className="text-xs text-ink-muted font-mono mt-0.5">
-                          {p.sku}
-                          {p.barcode ? ` · ${p.barcode}` : ''} · {p.category}
+                      <div className="divide-y divide-khata-rule">
+                        {group.items.map((item) => (
+                          <div
+                            key={item.productId}
+                            className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-ink-primary">{item.productName}</div>
+                              <div className="text-xs font-mono text-ink-muted mt-0.5">
+                                Stock {item.currentStock} {item.unit} (Min {item.minStock})
+                                {item.avgDailySales > 0 ? ` · ${item.avgDailySales}/day` : ''}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-3">
+                              <span
+                                className={`px-2 py-0.5 rounded text-xs font-mono ${
+                                  item.currentStock === 0
+                                    ? 'bg-vermilion-soft text-vermilion'
+                                    : 'bg-ochre-soft text-ochre-dark'
+                                }`}
+                              >
+                                {item.currentStock === 0
+                                  ? t('bill.outBadge')
+                                  : item.daysLeft !== null
+                                    ? `${t('reorder.runsOutIn')} ${item.daysLeft} ${t('reorder.days')}`
+                                    : t('inv.filterLow')}
+                              </span>
+                              <div className="text-right font-mono">
+                                <div className="text-sm font-medium text-ink-primary">
+                                  Order {item.suggestedQty} {item.unit}
+                                </div>
+                                <div className="text-xs text-ink-muted">
+                                  {formatINR(item.estimatedCost)}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Dead / Slow-Moving Stock Panel */}
+              {reorderData.deadStock.length > 0 && (
+                <div className="khata-card overflow-hidden">
+                  <div className="px-5 py-4 border-b border-khata-rule flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-medium text-ink-primary">
+                        {t('reorder.deadStock')}
+                      </h2>
+                      <p className="text-xs text-ink-muted mt-0.5">{t('reorder.deadStockHint')}</p>
+                    </div>
+                    <span className="font-mono text-sm font-medium text-ochre-dark">
+                      {formatINR(reorderData.totalDeadStockValue)} tied up
+                    </span>
+                  </div>
+                  <div className="divide-y divide-khata-rule">
+                    {reorderData.deadStock.map((d) => (
+                      <div
+                        key={d.productId}
+                        className="px-5 py-3 flex items-center justify-between gap-3 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-ink-primary truncate">{d.productName}</div>
+                          <div className="text-xs font-mono text-ink-muted">
+                            {d.stock} {d.unit} · {d.daysSinceLastSale}+ days idle
+                          </div>
                         </div>
-                      </td>
-                      <td className="py-3.5 px-4 num text-xs">
-                        <span className="text-ink-muted">{formatINR(p.costPrice)}</span>
-                        <span className="mx-1.5 text-ink-muted">/</span>
-                        <span className="text-sm font-medium text-ink-primary">
-                          {formatINR(p.sellingPrice)}
+                        <span className="font-mono text-sm text-ink-primary shrink-0">
+                          {formatINR(d.stockValue)}
                         </span>
-                        <span className="mx-1.5 text-ink-muted">/</span>
-                        <span className="text-ink-secondary">{formatINR(p.mrp)}</span>
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono text-xs text-ink-secondary">
-                        {p.gstRate}%
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <span
-                          className={`inline-flex px-2.5 py-0.5 rounded-md font-mono text-xs ${
-                            isOut
-                              ? 'bg-vermilion-soft text-vermilion'
-                              : isLow
-                                ? 'bg-ochre-soft text-ochre-dark'
-                                : 'bg-forest-soft text-forest'
-                          }`}
-                        >
-                          {p.stock} {p.unit}
-                        </span>
-                        <div className="text-[11px] font-mono text-ink-muted mt-0.5">
-                          Min {p.minStock}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-5 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAdjustProduct(p);
-                              setAdjustForm({ type: 'ADJUST_IN', quantity: 10, note: '' });
-                            }}
-                            className="btn-secondary h-8 px-2.5 text-xs"
-                          >
-                            <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={1.5} />
-                            <span>{t('inv.adjust')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setHistoryProduct(p)}
-                            className="btn-ghost h-8 px-2"
-                            title={t('inv.history')}
-                          >
-                            <History className="w-4 h-4" strokeWidth={1.5} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(p)}
-                            className="btn-ghost h-8 px-2"
-                            title={t('common.edit')}
-                          >
-                            <Pencil className="w-4 h-4" strokeWidth={1.5} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (window.confirm(`Remove ${p.name} from catalog?`)) {
-                                deleteMutation.mutate(p._id);
-                              }
-                            }}
-                            className="btn-ghost h-8 px-2 text-ink-muted hover:text-vermilion"
-                            title={t('common.delete')}
-                          >
-                            <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
-            </tbody>
-          </table>
+            </>
+          )}
         </div>
-      </div>
+      ) : (
+        /* =============================================================
+           INVENTORY CATALOG (Phone Shelf-Walk Cards vs PC Ledger Table)
+           ============================================================= */
+        <>
+          <div className="khata-card p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
+              {[
+                { id: 'all', label: `${t('inv.filterAll')} (${data?.totalCount ?? 0})` },
+                { id: 'low', label: `${t('inv.filterLow')} (${lowTotal})` },
+                { id: 'out', label: `${t('inv.filterOut')} (${data?.outOfStockCount ?? 0})` }
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setSearchParams(f.id === 'all' ? {} : { filter: f.id })}
+                  className={`h-8 px-2.5 rounded-md text-xs font-medium transition-colors ${
+                    stockFilter === f.id
+                      ? 'bg-khata-card text-ink-primary shadow-khata'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
+              {!isPhoneUI && (
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="khata-select h-9 text-xs"
+                >
+                  <option value="All">{t('common.all')}</option>
+                  {PRODUCT_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className={`relative ${isPhoneUI ? 'w-full' : 'w-full sm:w-64'}`}>
+                <Search
+                  className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
+                  strokeWidth={1.5}
+                />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={t('common.search')}
+                  className="khata-input h-9 pl-9"
+                />
+              </div>
+            </div>
+          </div>
+
+          {isPhoneUI ? (
+            /* PHONE UI: Shelf-Walk Quick Stock Stepper Cards */
+            <div className="space-y-3">
+              {products.map((p) => {
+                const isOut = p.stock === 0;
+                const isLow = p.stock > 0 && p.stock <= p.minStock;
+                return (
+                  <div key={p._id} className="khata-card p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-ink-primary">{p.name}</div>
+                        <div className="text-xs font-mono text-ink-muted mt-0.5">
+                          {formatINR(p.sellingPrice)} / {p.unit} · GST {p.gstRate}%
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2.5 py-0.5 rounded-md font-mono text-xs ${
+                          isOut
+                            ? 'bg-vermilion-soft text-vermilion'
+                            : isLow
+                              ? 'bg-ochre-soft text-ochre-dark'
+                              : 'bg-forest-soft text-forest'
+                        }`}
+                      >
+                        {p.stock} {p.unit}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-khata-rule">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={p.stock <= 0 || adjustMutation.isPending}
+                          onClick={() =>
+                            adjustMutation.mutate({ id: p._id, type: 'ADJUST_OUT', quantity: 1 })
+                          }
+                          className="btn-secondary h-9 px-3 font-mono text-xs"
+                        >
+                          -1
+                        </button>
+                        <button
+                          type="button"
+                          disabled={adjustMutation.isPending}
+                          onClick={() =>
+                            adjustMutation.mutate({ id: p._id, type: 'ADJUST_IN', quantity: 1 })
+                          }
+                          className="btn-secondary h-9 px-3 font-mono text-xs"
+                        >
+                          +1
+                        </button>
+                        <button
+                          type="button"
+                          disabled={adjustMutation.isPending}
+                          onClick={() =>
+                            adjustMutation.mutate({ id: p._id, type: 'ADJUST_IN', quantity: 5 })
+                          }
+                          className="btn-primary h-9 px-3 font-mono text-xs"
+                        >
+                          +5
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setHistoryProduct(p)}
+                          className="btn-ghost h-9 px-2"
+                        >
+                          <History className="w-4 h-4" strokeWidth={1.5} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEdit(p)}
+                          className="btn-ghost h-9 px-2"
+                        >
+                          <Pencil className="w-4 h-4" strokeWidth={1.5} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            /* PC UI: High-Density Inventory Ledger Table */
+            <div className="khata-card overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead>
+                    <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                      <th className="py-3 px-5 font-medium">{t('inv.colProduct')}</th>
+                      <th className="py-3 px-4 font-medium">{t('inv.colPrice')}</th>
+                      <th className="py-3 px-4 font-medium text-right">{t('inv.colGst')}</th>
+                      <th className="py-3 px-4 font-medium text-right">{t('inv.colStock')}</th>
+                      <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-khata-rule">
+                    {isLoading ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-ink-muted">
+                          {t('common.loading')}
+                        </td>
+                      </tr>
+                    ) : products.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-ink-muted">
+                          {t('common.empty')}
+                        </td>
+                      </tr>
+                    ) : (
+                      products.map((p) => {
+                        const isOut = p.stock === 0;
+                        const isLow = p.stock > 0 && p.stock <= p.minStock;
+                        return (
+                          <tr key={p._id} className="hover:bg-khata-raised/35 transition-colors">
+                            <td className="py-3.5 px-5">
+                              <div className="font-medium text-ink-primary">{p.name}</div>
+                              <div className="text-xs text-ink-muted font-mono mt-0.5">
+                                {p.sku}
+                                {p.barcode ? ` · ${p.barcode}` : ''} · {p.category}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 num text-xs">
+                              <span className="text-ink-muted">{formatINR(p.costPrice)}</span>
+                              <span className="mx-1.5 text-ink-muted">/</span>
+                              <span className="text-sm font-medium text-ink-primary">
+                                {formatINR(p.sellingPrice)}
+                              </span>
+                              <span className="mx-1.5 text-ink-muted">/</span>
+                              <span className="text-ink-secondary">{formatINR(p.mrp)}</span>
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono text-xs text-ink-secondary">
+                              {p.gstRate}%
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <span
+                                className={`inline-flex px-2.5 py-0.5 rounded-md font-mono text-xs ${
+                                  isOut
+                                    ? 'bg-vermilion-soft text-vermilion'
+                                    : isLow
+                                      ? 'bg-ochre-soft text-ochre-dark'
+                                      : 'bg-forest-soft text-forest'
+                                }`}
+                              >
+                                {p.stock} {p.unit}
+                              </span>
+                              <div className="text-[11px] font-mono text-ink-muted mt-0.5">
+                                Min {p.minStock}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-5 text-right">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAdjustProduct(p);
+                                    setAdjustForm({ type: 'ADJUST_IN', quantity: 10, note: '' });
+                                  }}
+                                  className="btn-secondary h-8 px-2.5 text-xs"
+                                >
+                                  <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                  <span>{t('inv.adjust')}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setHistoryProduct(p)}
+                                  className="btn-ghost h-8 px-2"
+                                  title={t('inv.history')}
+                                >
+                                  <History className="w-4 h-4" strokeWidth={1.5} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEdit(p)}
+                                  className="btn-ghost h-8 px-2"
+                                  title={t('common.edit')}
+                                >
+                                  <Pencil className="w-4 h-4" strokeWidth={1.5} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (window.confirm(`Remove ${p.name} from catalog?`)) {
+                                      deleteMutation.mutate(p._id);
+                                    }
+                                  }}
+                                  className="btn-ghost h-8 px-2 text-ink-muted hover:text-vermilion"
+                                  title={t('common.delete')}
+                                >
+                                  <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
       {/* Add / Edit Product Modal */}
       <Modal
@@ -527,7 +826,7 @@ export const InventoryPage: React.FC = () => {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            adjustMutation.mutate();
+            adjustMutation.mutate(undefined);
           }}
           className="space-y-4"
         >

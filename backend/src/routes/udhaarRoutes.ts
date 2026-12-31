@@ -127,6 +127,67 @@ router.get('/udhaar/summary', async (req, res, next) => {
   }
 });
 
+router.get('/udhaar/queue', async (req, res, next) => {
+  try {
+    const customers = await Customer.find({
+      storeId: req.storeId,
+      udhaarBalance: { $gt: 0 }
+    })
+      .sort({ udhaarBalance: -1 })
+      .lean();
+
+    const entries = await UdhaarEntry.find({
+      storeId: req.storeId,
+      customerId: { $in: customers.map((c) => c._id) }
+    })
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const lastEntryMap = new Map<string, Date>();
+    const oldestCreditMap = new Map<string, Date>();
+    for (const e of entries) {
+      const cid = e.customerId.toString();
+      if (!lastEntryMap.has(cid)) {
+        lastEntryMap.set(cid, new Date(e.createdAt));
+      }
+      if (e.type === 'CREDIT') {
+        oldestCreditMap.set(cid, new Date(e.createdAt));
+      }
+    }
+
+    const now = Date.now();
+    const queue = customers
+      .map((customer) => {
+        const cid = customer._id.toString();
+        const refDate = oldestCreditMap.get(cid) || lastEntryMap.get(cid) || new Date(customer.createdAt);
+        const daysPending = Math.max(0, Math.floor((now - refDate.getTime()) / 86400_000));
+        const limitRatio = customer.creditLimit > 0 ? customer.udhaarBalance / customer.creditLimit : 0;
+
+        let riskLevel: 'PROMPT' | 'FOLLOW_UP' | 'OVERDUE' = 'PROMPT';
+        if (daysPending >= 7 || limitRatio >= 0.7) {
+          riskLevel = 'OVERDUE';
+        } else if (daysPending >= 3 || limitRatio >= 0.4) {
+          riskLevel = 'FOLLOW_UP';
+        }
+
+        return {
+          customer,
+          daysPending,
+          lastActivityDate: (lastEntryMap.get(cid) || refDate).toISOString(),
+          riskLevel
+        };
+      })
+      .sort((a, b) => {
+        const rank = { OVERDUE: 0, FOLLOW_UP: 1, PROMPT: 2 };
+        return rank[a.riskLevel] - rank[b.riskLevel] || b.customer.udhaarBalance - a.customer.udhaarBalance;
+      });
+
+    res.json({ success: true, data: queue });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/udhaar/credit', async (req, res, next) => {
   try {
     const { customerId, amount, note } = udhaarCreditSchema.parse(req.body);

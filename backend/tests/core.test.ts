@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { calculateBillTotals } from '@vyapaarflow/shared';
+import { calculateBillTotals, parseVoiceBillCommand } from '@vyapaarflow/shared';
 import app from '../src/app';
 import { connectDatabase, closeDatabase } from '../src/config/db';
 
@@ -178,5 +178,64 @@ describe('VyapaarFlow Core Features Integration Suite', () => {
     const csvRes = await request(app).get('/api/analytics/export-csv?days=30');
     expect(csvRes.status).toBe(200);
     expect(csvRes.text).toContain('"Invoice"');
+  });
+
+  it('parses Hinglish, Hindi, and Marathi voice commands into cart items, customer, and payment mode', async () => {
+    const [prodRes, custRes] = await Promise.all([
+      request(app).get('/api/products'),
+      request(app).get('/api/customers')
+    ]);
+    const products = prodRes.body.data.products;
+    const customers = custRes.body.data;
+
+    const hinglish = parseVoiceBillCommand(
+      '2 packet maggi, ek kilo namak aur aadha makkhan Amit ke udhaar mein daal do',
+      products,
+      customers
+    );
+    expect(hinglish.items.length).toBe(3);
+    expect(hinglish.items.find((i) => i.product.sku === 'MAG-280')?.quantity).toBe(2);
+    expect(hinglish.items.find((i) => i.product.sku === 'SLT-1K')?.quantity).toBe(1);
+    expect(hinglish.items.find((i) => i.product.sku === 'BTR-500')?.quantity).toBe(0.5);
+    expect(hinglish.detectedPaymentMode).toBe('UDHAAR');
+    expect(hinglish.detectedCustomer?.name).toContain('Amit');
+
+    const marathi = parseVoiceBillCommand('दोन तांदूळ आणि एक तेल', products, customers);
+    expect(marathi.items.find((i) => i.product.sku === 'RIC-5K')?.quantity).toBe(2);
+    expect(marathi.items.find((i) => i.product.sku === 'OIL-1L')?.quantity).toBe(1);
+  });
+
+  it('serves Smart Reorder WhatsApp POs, Morning Udhaar Queue, Repeat Last Bill, and Nightly Galla Tally', async () => {
+    const [reorderRes, queueRes, custRes, gallaRes] = await Promise.all([
+      request(app).get('/api/analytics/reorder?lang=mr'),
+      request(app).get('/api/udhaar/queue'),
+      request(app).get('/api/customers'),
+      request(app).get('/api/galla/today')
+    ]);
+
+    expect(reorderRes.status).toBe(200);
+    expect(reorderRes.body.data.urgentItems.length).toBeGreaterThan(0);
+    expect(reorderRes.body.data.supplierGroups[0].whatsappUrl).toContain('https://wa.me/');
+
+    expect(queueRes.status).toBe(200);
+    expect(queueRes.body.data.length).toBeGreaterThan(0);
+    expect(['OVERDUE', 'FOLLOW_UP', 'PROMPT']).toContain(queueRes.body.data[0].riskLevel);
+
+    const amit = custRes.body.data.find((c: any) => c.name.includes('Amit'));
+    const lastBillRes = await request(app).get(`/api/sales/customer/${amit._id}/last`);
+    expect(lastBillRes.status).toBe(200);
+    expect(lastBillRes.body.data?.invoiceNumber).toBeTruthy();
+
+    expect(gallaRes.status).toBe(200);
+    const closeRes = await request(app)
+      .post('/api/galla/close')
+      .send({
+        openingCash: 2000,
+        denominations: { n500: 5, n200: 2, n100: 3, n50: 2, n20: 0, n10: 0, coins: 0 },
+        note: 'Nightly galla tally test'
+      });
+    expect(closeRes.status).toBe(201);
+    expect(closeRes.body.data.countedCash).toBe(3300);
+    expect(closeRes.body.data.expectedCash).toBe(2000 + gallaRes.body.data.netCashMovement);
   });
 });

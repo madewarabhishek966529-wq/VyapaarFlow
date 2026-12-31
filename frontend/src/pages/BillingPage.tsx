@@ -9,7 +9,13 @@ import {
   Trash2,
   UserPlus,
   ReceiptText,
-  RotateCcw
+  RotateCcw,
+  Mic,
+  PauseCircle,
+  RefreshCw,
+  ShoppingBag,
+  QrCode,
+  X
 } from 'lucide-react';
 import {
   calculateBillTotals,
@@ -23,6 +29,7 @@ import { api } from '../lib/api';
 import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useStore } from '../context/StoreContext';
+import { useDevice } from '../context/DeviceContext';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { Modal } from '../components/Modal';
@@ -33,9 +40,26 @@ interface CartRow {
   discountPercent: number;
 }
 
+interface ParkedBill {
+  id: string;
+  label: string;
+  cart: CartRow[];
+  customerId: string;
+  billDiscountPercent: number;
+  paymentMode: PaymentMode;
+  total: number;
+}
+
 export const BillingPage: React.FC = () => {
   const { t } = useLanguage();
   const { store } = useStore();
+  const {
+    isPhoneUI,
+    isSimulatedPhone,
+    openVoiceModal,
+    pendingVoiceResult,
+    clearPendingVoiceResult
+  } = useDevice();
   const queryClient = useQueryClient();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -45,6 +69,14 @@ export const BillingPage: React.FC = () => {
   const [historySearch, setHistorySearch] = useState('');
 
   const [cart, setCart] = useState<CartRow[]>([]);
+  const [parkedBills, setParkedBills] = useState<ParkedBill[]>(() => {
+    try {
+      const saved = localStorage.getItem('vf_parked_bills');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
   const [billDiscountPercent, setBillDiscountPercent] = useState(0);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('CASH');
   const [cashReceived, setCashReceived] = useState('');
@@ -55,6 +87,8 @@ export const BillingPage: React.FC = () => {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [newCustomerOpen, setNewCustomerOpen] = useState(false);
   const [newCust, setNewCust] = useState({ name: '', mobile: '', address: '' });
+  const [mobileCartSheetOpen, setMobileCartSheetOpen] = useState(false);
+  const [fullScreenQrOpen, setFullScreenQrOpen] = useState(false);
 
   const [receiptState, setReceiptState] = useState<{
     open: boolean;
@@ -65,8 +99,12 @@ export const BillingPage: React.FC = () => {
   }>({ open: false, sale: null, store: null, receiptText: '', upiLink: '' });
 
   useEffect(() => {
-    if (tab === 'pos') searchRef.current?.focus();
-  }, [tab]);
+    localStorage.setItem('vf_parked_bills', JSON.stringify(parkedBills));
+  }, [parkedBills]);
+
+  useEffect(() => {
+    if (tab === 'pos' && !isPhoneUI) searchRef.current?.focus();
+  }, [tab, isPhoneUI]);
 
   const { data: prodData } = useQuery({
     queryKey: ['products-catalog'],
@@ -82,6 +120,15 @@ export const BillingPage: React.FC = () => {
       const res = await api.get('/customers');
       return res.data as Customer[];
     }
+  });
+
+  const { data: lastCustomerBill } = useQuery({
+    queryKey: ['customer-last-bill', customerId],
+    queryFn: async () => {
+      const res = await api.get(`/sales/customer/${customerId}/last`);
+      return res.data as Sale | null;
+    },
+    enabled: !!customerId
   });
 
   const { data: salesHistory } = useQuery({
@@ -132,6 +179,109 @@ export const BillingPage: React.FC = () => {
     [cart, billDiscountPercent]
   );
 
+  // Merge voice-parsed items directly into cart when Bol-ke Bill finishes
+  useEffect(() => {
+    if (!pendingVoiceResult) return;
+    setTab('pos');
+    setCart((prev) => {
+      const next = [...prev];
+      for (const line of pendingVoiceResult.items) {
+        if (line.product.stock <= 0) continue;
+        const clampedQty = Math.min(line.quantity, line.product.stock);
+        const idx = next.findIndex((r) => r.product._id === line.product._id);
+        if (idx >= 0) {
+          next[idx] = {
+            ...next[idx],
+            quantity: Math.min(line.product.stock, next[idx].quantity + clampedQty)
+          };
+        } else {
+          next.push({ product: line.product, quantity: clampedQty, discountPercent: 0 });
+        }
+      }
+      return next;
+    });
+    if (pendingVoiceResult.detectedCustomer) {
+      setCustomerId(pendingVoiceResult.detectedCustomer._id);
+    }
+    if (pendingVoiceResult.detectedPaymentMode) {
+      setPaymentMode(pendingVoiceResult.detectedPaymentMode);
+    }
+    if (isPhoneUI) {
+      setMobileCartSheetOpen(true);
+    }
+    clearPendingVoiceResult();
+  }, [pendingVoiceResult, clearPendingVoiceResult, isPhoneUI]);
+
+  const parkCurrentBill = () => {
+    if (cart.length === 0) return;
+    const custName = customers?.find((c) => c._id === customerId)?.name || `Bill #${parkedBills.length + 1}`;
+    const parked: ParkedBill = {
+      id: String(Date.now()),
+      label: custName,
+      cart,
+      customerId,
+      billDiscountPercent,
+      paymentMode,
+      total: calculated.grandTotal
+    };
+    setParkedBills((prev) => [parked, ...prev].slice(0, 6));
+    setCart([]);
+    setCustomerId('');
+    setBillDiscountPercent(0);
+    setCashReceived('');
+    setSplitPaidAmount('');
+    setMobileCartSheetOpen(false);
+  };
+
+  const resumeParkedBill = (parked: ParkedBill) => {
+    if (cart.length > 0) {
+      parkCurrentBill();
+    }
+    setCart(parked.cart);
+    setCustomerId(parked.customerId);
+    setBillDiscountPercent(parked.billDiscountPercent);
+    setPaymentMode(parked.paymentMode);
+    setParkedBills((prev) => prev.filter((b) => b.id !== parked.id));
+    if (isPhoneUI) setMobileCartSheetOpen(true);
+  };
+
+  // F4 hotkey on PC to park active bill
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'F4' && cart.length > 0) {
+        e.preventDefault();
+        parkCurrentBill();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const handleRepeatLastBill = () => {
+    if (!lastCustomerBill) {
+      setFeedback(t('hold.noLastBill'));
+      return;
+    }
+    const prodMap = new Map(products.map((p) => [p._id, p]));
+    const loaded: CartRow[] = [];
+    for (const item of lastCustomerBill.items) {
+      const liveProd = prodMap.get(item.productId);
+      if (liveProd && liveProd.stock > 0) {
+        loaded.push({
+          product: liveProd,
+          quantity: Math.min(item.quantity, liveProd.stock),
+          discountPercent: item.discountPercent || 0
+        });
+      }
+    }
+    if (loaded.length === 0) {
+      setFeedback('Items from the previous bill are currently out of stock');
+      return;
+    }
+    setCart(loaded);
+    setFeedback(null);
+  };
+
   const addProductToCart = (product: Product) => {
     setFeedback(null);
     if (product.stock <= 0) {
@@ -159,7 +309,7 @@ export const BillingPage: React.FC = () => {
       prev
         .map((row) => {
           if (row.product._id !== productId) return row;
-          const next = row.quantity + delta;
+          const next = Math.round((row.quantity + delta) * 100) / 100;
           if (next > row.product.stock) {
             setFeedback(`Max shelf stock reached (${row.product.stock} ${row.product.unit})`);
             return row;
@@ -224,6 +374,7 @@ export const BillingPage: React.FC = () => {
       setCashReceived('');
       setSplitPaidAmount('');
       setFeedback(null);
+      setMobileCartSheetOpen(false);
       [
         'products-catalog',
         'products-alerts',
@@ -232,7 +383,9 @@ export const BillingPage: React.FC = () => {
         'sales-history',
         'customers-list',
         'customers-pending-dash',
-        'udhaar-summary'
+        'udhaar-summary',
+        'udhaar-queue',
+        'galla-today'
       ].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
 
       setReceiptState({
@@ -256,7 +409,9 @@ export const BillingPage: React.FC = () => {
         'products-inventory',
         'analytics-overview',
         'customers-list',
-        'udhaar-summary'
+        'udhaar-summary',
+        'udhaar-queue',
+        'galla-today'
       ].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
     },
     onError: (err: any) => setFeedback(err.message)
@@ -285,6 +440,7 @@ export const BillingPage: React.FC = () => {
   const needsCustomer =
     paymentMode === 'UDHAAR' || (paymentMode === 'SPLIT' && splitUdhaarNum > 0);
   const cashChange = Math.max(0, (Number(cashReceived) || 0) - calculated.grandTotal);
+  const totalCartItems = cart.reduce((s, r) => s + r.quantity, 0);
 
   const paymentOptions: { id: PaymentMode; label: string }[] = [
     { id: 'CASH', label: t('common.cash') },
@@ -294,18 +450,268 @@ export const BillingPage: React.FC = () => {
     { id: 'SPLIT', label: t('common.split') }
   ];
 
+  // Shared Cart & Checkout Body (used in right rail on PC, and bottom sheet on Phone)
+  const renderCartCheckoutBody = () => (
+    <div className="space-y-4">
+      {/* Customer + 1-Tap Repeat Last Bill */}
+      <div className="space-y-2">
+        <div className="flex gap-2">
+          <select
+            value={customerId}
+            onChange={(e) => setCustomerId(e.target.value)}
+            className="khata-select flex-1"
+            aria-label={t('bill.customer')}
+          >
+            <option value="">{t('bill.walkIn')}</option>
+            {(customers || []).map((c) => (
+              <option key={c._id} value={c._id}>
+                {c.name} ({c.mobile})
+                {c.udhaarBalance > 0 ? ` — Due ${formatINR(c.udhaarBalance)}` : ''}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setNewCustomerOpen(true)}
+            className="btn-secondary px-3 shrink-0"
+            title={t('bill.addCustomer')}
+          >
+            <UserPlus className="w-4 h-4" strokeWidth={1.5} />
+          </button>
+        </div>
+
+        {customerId && lastCustomerBill && (
+          <button
+            type="button"
+            onClick={handleRepeatLastBill}
+            className="w-full h-9 px-3 rounded-lg bg-ochre-soft/70 hover:bg-ochre-soft text-ochre-dark text-xs font-medium flex items-center justify-between transition-colors"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>{t('hold.repeatLast')}</span>
+            </span>
+            <span className="font-mono">
+              {lastCustomerBill.invoiceNumber} · {formatINR(lastCustomerBill.grandTotal)}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {/* Cart Items */}
+      {cart.length === 0 ? (
+        <div className="py-8 text-center text-sm text-ink-muted border border-dashed border-khata-rule-strong rounded-xl px-4">
+          {t('bill.emptyCart')}
+        </div>
+      ) : (
+        <div className="divide-y divide-khata-rule max-h-[240px] overflow-y-auto pr-1">
+          {cart.map((row) => (
+            <div key={row.product._id} className="py-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm text-ink-primary truncate">{row.product.name}</div>
+                <div className="text-xs font-mono text-ink-muted">
+                  {formatINR(row.product.sellingPrice)} × {row.quantity} {row.product.unit}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => updateQty(row.product._id, -1)}
+                  className="w-8 h-8 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
+                >
+                  <Minus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+                <span className="w-8 text-center font-mono text-sm">{row.quantity}</span>
+                <button
+                  type="button"
+                  onClick={() => updateQty(row.product._id, 1)}
+                  className="w-8 h-8 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
+                >
+                  <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCart((prev) => prev.filter((c) => c.product._id !== row.product._id))
+                  }
+                  className="w-8 h-8 rounded-lg text-ink-muted hover:text-vermilion hover:bg-vermilion-soft flex items-center justify-center ml-0.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Totals */}
+      <div className="pt-3 border-t border-khata-rule space-y-2 text-sm">
+        <div className="flex items-center justify-between gap-3">
+          <label className="text-xs text-ink-secondary">{t('bill.billDiscount')}</label>
+          <input
+            type="number"
+            min={0}
+            max={100}
+            value={billDiscountPercent}
+            onChange={(e) =>
+              setBillDiscountPercent(Math.max(0, Math.min(100, Number(e.target.value) || 0)))
+            }
+            className="khata-input w-24 h-8 text-right font-mono"
+          />
+        </div>
+        <div className="flex justify-between text-xs text-ink-secondary">
+          <span>{t('bill.subtotal')}</span>
+          <span className="num">{formatINR(calculated.subtotal, 2)}</span>
+        </div>
+        {calculated.billDiscountAmount > 0 && (
+          <div className="flex justify-between text-xs text-forest">
+            <span>{t('bill.discount')}</span>
+            <span className="num">-{formatINR(calculated.billDiscountAmount, 2)}</span>
+          </div>
+        )}
+        <div className="flex justify-between text-xs text-ink-secondary">
+          <span>{t('bill.gstIncluded')}</span>
+          <span className="num">{formatINR(calculated.gstTotal, 2)}</span>
+        </div>
+        <div className="flex justify-between items-baseline pt-2.5 border-t border-khata-rule-strong">
+          <span className="text-sm font-medium text-ink-primary">{t('bill.grandTotal')}</span>
+          <span className="text-2xl font-mono font-medium text-ink-primary">
+            {formatINR(calculated.grandTotal)}
+          </span>
+        </div>
+      </div>
+
+      {/* Payment Mode */}
+      <div className="space-y-2.5">
+        <div className="text-xs text-ink-secondary">{t('bill.paymentMode')}</div>
+        <div className={`grid gap-1.5 ${isPhoneUI ? 'grid-cols-3' : 'grid-cols-5'}`}>
+          {paymentOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setPaymentMode(opt.id)}
+              className={`${
+                isPhoneUI ? 'h-12 text-sm' : 'h-10 text-xs'
+              } rounded-lg font-medium border transition-colors ${
+                paymentMode === opt.id
+                  ? 'bg-ochre text-white border-ochre'
+                  : 'bg-khata-raised border-khata-rule text-ink-secondary hover:text-ink-primary'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        {paymentMode === 'CASH' && calculated.grandTotal > 0 && (
+          <div className="p-3 rounded-xl bg-khata-raised/70 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs text-ink-secondary">{t('bill.cashReceived')}</label>
+              <input
+                type="number"
+                min={0}
+                value={cashReceived}
+                onChange={(e) => setCashReceived(e.target.value)}
+                placeholder={String(calculated.grandTotal)}
+                className="khata-input w-28 h-8 text-right font-mono"
+              />
+            </div>
+            {Number(cashReceived) >= calculated.grandTotal && (
+              <div className="flex justify-between text-xs font-medium text-forest">
+                <span>{t('bill.changeToReturn')}</span>
+                <span className="num">{formatINR(cashChange)}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {paymentMode === 'SPLIT' && calculated.grandTotal > 0 && (
+          <div className="p-3 rounded-xl bg-khata-raised/70 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs text-ink-secondary">{t('bill.paidNow')}</label>
+              <input
+                type="number"
+                min={0}
+                max={calculated.grandTotal}
+                value={splitPaidAmount}
+                onChange={(e) => setSplitPaidAmount(e.target.value)}
+                placeholder="0"
+                className="khata-input w-28 h-8 text-right font-mono"
+              />
+            </div>
+            <div className="flex justify-between text-xs font-medium text-vermilion">
+              <span>{t('bill.udhaarAdded')}</span>
+              <span className="num">{formatINR(splitUdhaarNum)}</span>
+            </div>
+          </div>
+        )}
+
+        {paymentMode === 'UPI' && liveUpiLink && (
+          <div className="p-3 rounded-xl bg-white border border-khata-rule flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <QRCodeSVG value={liveUpiLink} size={68} bgColor="#ffffff" fgColor="#1F1B16" />
+              <div className="text-xs">
+                <div className="font-medium text-ink-primary">{store?.upiName || store?.name}</div>
+                <div className="font-mono text-ink-muted mt-0.5">{store?.upiId}</div>
+                <div className="font-mono text-ochre-dark mt-0.5">
+                  {formatINR(calculated.grandTotal)}
+                </div>
+              </div>
+            </div>
+            {isPhoneUI && (
+              <button
+                type="button"
+                onClick={() => setFullScreenQrOpen(true)}
+                className="btn-secondary h-9 px-2.5 text-xs shrink-0"
+              >
+                <QrCode className="w-4 h-4" strokeWidth={1.5} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {needsCustomer && !customerId && (
+          <div className="text-xs text-vermilion">{t('bill.selectCustomerForUdhaar')}</div>
+        )}
+      </div>
+
+      {/* Hold + Generate Bill Actions */}
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={cart.length === 0}
+          onClick={parkCurrentBill}
+          className="btn-secondary h-11 px-3 shrink-0"
+          title="Park bill (F4)"
+        >
+          <PauseCircle className="w-4 h-4" strokeWidth={1.5} />
+          <span className="text-xs">{t('hold.parkBill')}</span>
+        </button>
+        <button
+          type="button"
+          disabled={
+            cart.length === 0 || createSaleMutation.isPending || (needsCustomer && !customerId)
+          }
+          onClick={() => createSaleMutation.mutate()}
+          className="btn-primary flex-1 h-11 text-sm"
+        >
+          {createSaleMutation.isPending ? t('bill.generating') : t('bill.generateBill')}
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Header & Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className={`${isPhoneUI ? 'text-xl' : 'text-[28px]'} leading-[1.15] font-medium text-ink-primary`}>
           {t('bill.title')}
         </h1>
         <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
           <button
             type="button"
             onClick={() => setTab('pos')}
-            className={`h-8 px-4 rounded-md text-xs font-medium transition-colors ${
+            className={`h-8 px-3.5 rounded-md text-xs font-medium transition-colors ${
               tab === 'pos' ? 'bg-khata-card text-ink-primary shadow-khata' : 'text-ink-secondary'
             }`}
           >
@@ -314,7 +720,7 @@ export const BillingPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setTab('history')}
-            className={`h-8 px-4 rounded-md text-xs font-medium transition-colors ${
+            className={`h-8 px-3.5 rounded-md text-xs font-medium transition-colors ${
               tab === 'history'
                 ? 'bg-khata-card text-ink-primary shadow-khata'
                 : 'text-ink-secondary'
@@ -331,62 +737,84 @@ export const BillingPage: React.FC = () => {
         </div>
       )}
 
+      {/* Held / Parked Bills Strip */}
+      {tab === 'pos' && parkedBills.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-khata-raised/70 border border-khata-rule">
+          <span className="text-xs text-ink-secondary px-1">{t('hold.parkedBills')}:</span>
+          {parkedBills.map((pb) => (
+            <div
+              key={pb.id}
+              className="inline-flex items-center gap-1.5 h-8 pl-2.5 pr-1 rounded-lg bg-khata-card border border-khata-rule-strong text-xs"
+            >
+              <button
+                type="button"
+                onClick={() => resumeParkedBill(pb)}
+                className="font-medium text-ink-primary hover:text-ochre"
+              >
+                {pb.label} · <span className="font-mono">{formatINR(pb.total)}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setParkedBills((prev) => prev.filter((x) => x.id !== pb.id))}
+                className="w-6 h-6 rounded hover:bg-khata-raised flex items-center justify-center text-ink-muted"
+              >
+                <X className="w-3 h-3" strokeWidth={1.5} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {tab === 'pos' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left 7 cols: Fast Counter Product Picker */}
-          <div className="lg:col-span-7 space-y-4">
-            <div className="flex flex-wrap gap-2.5">
-              <div className="relative flex-1 min-w-[220px]">
-                <Search
-                  className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
-                  strokeWidth={1.5}
-                />
-                <input
-                  ref={searchRef}
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && search.trim()) {
-                      const exact = products.find(
-                        (p) =>
-                          p.barcode === search.trim() ||
-                          p.sku.toLowerCase() === search.trim().toLowerCase()
-                      );
-                      if (exact) {
-                        addProductToCart(exact);
-                        setSearch('');
-                      } else if (visibleProducts.length === 1) {
-                        addProductToCart(visibleProducts[0]);
-                        setSearch('');
-                      }
-                    }
-                  }}
-                  placeholder={t('bill.searchPlaceholder')}
-                  className="khata-input pl-9 h-11"
-                />
-              </div>
+        isPhoneUI ? (
+          /* =============================================================
+             PHONE UI: One-Handed Pocket POS + Sticky Bottom Cart Sheet
+             ============================================================= */
+          <div className="space-y-3 pb-20">
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={openVoiceModal}
+                className="btn-primary h-12 text-sm"
+              >
+                <Mic className="w-4 h-4" strokeWidth={1.75} />
+                <span>{t('voice.shortBtn')}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setScannerOpen(true)}
-                className="btn-secondary h-11 px-4"
+                className="btn-secondary h-12 text-sm"
               >
                 <ScanBarcode className="w-4 h-4" strokeWidth={1.5} />
                 <span>{t('bill.scanBarcode')}</span>
               </button>
             </div>
 
-            {/* Category Pills */}
-            <div className="flex flex-wrap gap-1.5">
+            <div className="relative">
+              <Search
+                className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
+                strokeWidth={1.5}
+              />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('bill.searchPlaceholder')}
+                className="khata-input pl-9 h-11"
+              />
+            </div>
+
+            {/* Horizontal scrollable category pills */}
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
               {categories.map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => setCategory(cat)}
-                  className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors ${
+                  className={`h-8 px-3 rounded-lg text-xs font-medium shrink-0 ${
                     category === cat
                       ? 'bg-ink-primary text-khata-card'
-                      : 'bg-khata-card border border-khata-rule text-ink-secondary hover:bg-khata-raised'
+                      : 'bg-khata-card border border-khata-rule text-ink-secondary'
                   }`}
                 >
                   {cat === 'All' ? t('common.all') : cat}
@@ -394,283 +822,273 @@ export const BillingPage: React.FC = () => {
               ))}
             </div>
 
-            {/* Tactile Counter Product Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Thumb-friendly Single-Column Item Stepper Cards */}
+            <div className="space-y-2.5">
               {visibleProducts.map((product) => {
                 const inCart = cart.find((c) => c.product._id === product._id);
                 const isOut = product.stock <= 0;
-                const isLow = product.stock > 0 && product.stock <= product.minStock;
                 return (
-                  <button
+                  <div
                     key={product._id}
-                    type="button"
-                    disabled={isOut}
-                    onClick={() => addProductToCart(product)}
-                    className={`khata-card p-4 text-left flex flex-col justify-between gap-2.5 transition-colors active:scale-[0.99] ${
-                      isOut
-                        ? 'opacity-55 cursor-not-allowed'
-                        : inCart
-                          ? 'border-ochre bg-ochre-soft/35'
-                          : 'hover:border-khata-rule-strong'
+                    className={`khata-card p-3.5 flex items-center justify-between gap-3 ${
+                      isOut ? 'opacity-50' : inCart ? 'border-ochre bg-ochre-soft/30' : ''
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-ink-primary leading-snug">
-                          {product.name}
-                        </div>
-                        <div className="text-[11px] font-mono text-ink-muted mt-0.5">
-                          {product.sku} · GST {product.gstRate}%
-                        </div>
+                    <button
+                      type="button"
+                      disabled={isOut}
+                      onClick={() => addProductToCart(product)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="text-sm font-medium text-ink-primary truncate">
+                        {product.name}
                       </div>
-                      {inCart && (
-                        <span className="shrink-0 px-2 h-6 rounded-md bg-ochre text-white font-mono text-xs flex items-center">
+                      <div className="text-xs font-mono text-ink-muted mt-0.5">
+                        {formatINR(product.sellingPrice)} / {product.unit} · {product.stock} left
+                      </div>
+                    </button>
+
+                    {inCart ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => updateQty(product._id, -1)}
+                          className="w-9 h-9 rounded-lg bg-khata-raised flex items-center justify-center"
+                        >
+                          <Minus className="w-4 h-4" strokeWidth={1.5} />
+                        </button>
+                        <span className="w-7 text-center font-mono text-sm font-medium">
                           {inCart.quantity}
                         </span>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-khata-rule">
-                      <div className="num text-base font-medium text-ink-primary">
-                        {formatINR(product.sellingPrice)}
-                        <span className="text-[11px] text-ink-muted font-sans font-normal">
-                          {' '}
-                          / {product.unit}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateQty(product._id, 1)}
+                          className="w-9 h-9 rounded-lg bg-ochre text-white flex items-center justify-center"
+                        >
+                          <Plus className="w-4 h-4" strokeWidth={1.75} />
+                        </button>
                       </div>
-                      <span
-                        className={`text-xs font-mono ${
-                          isOut
-                            ? 'text-vermilion'
-                            : isLow
-                              ? 'text-ochre-dark'
-                              : 'text-ink-muted'
-                        }`}
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isOut}
+                        onClick={() => addProductToCart(product)}
+                        className="btn-secondary h-9 px-3 text-xs shrink-0"
                       >
-                        {isOut ? t('bill.outBadge') : `${product.stock} ${product.unit}`}
-                      </span>
-                    </div>
-                  </button>
+                        <Plus className="w-4 h-4" strokeWidth={1.5} />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
-          </div>
 
-          {/* Right 5 cols: Warm Khata Paper Bill Ledger */}
-          <div className="lg:col-span-5 khata-card border-t-2 border-t-ochre p-5 space-y-4 lg:sticky lg:top-[76px]">
-            <div className="flex items-center justify-between pb-3 border-b border-khata-rule">
-              <h2 className="text-base font-medium text-ink-primary">{t('bill.cartTitle')}</h2>
-              <span className="font-mono text-xs text-ink-muted">
-                {cart.reduce((s, r) => s + r.quantity, 0)} items
-              </span>
-            </div>
-
-            {/* Customer Selection */}
-            <div className="flex gap-2">
-              <select
-                value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
-                className="khata-select flex-1"
-                aria-label={t('bill.customer')}
+            {/* Sticky Bottom Cart Dock */}
+            {cart.length > 0 && (
+              <div
+                className={`${
+                  isSimulatedPhone ? 'sticky bottom-[76px]' : 'fixed bottom-[76px] inset-x-4'
+                } z-30`}
               >
-                <option value="">{t('bill.walkIn')}</option>
-                {(customers || []).map((c) => (
-                  <option key={c._id} value={c._id}>
-                    {c.name} ({c.mobile})
-                    {c.udhaarBalance > 0 ? ` — Due ${formatINR(c.udhaarBalance)}` : ''}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setNewCustomerOpen(true)}
-                className="btn-secondary px-3 shrink-0"
-                title={t('bill.addCustomer')}
-              >
-                <UserPlus className="w-4 h-4" strokeWidth={1.5} />
-              </button>
-            </div>
-
-            {/* Cart Items */}
-            {cart.length === 0 ? (
-              <div className="py-10 text-center text-sm text-ink-muted border border-dashed border-khata-rule-strong rounded-xl px-4">
-                {t('bill.emptyCart')}
-              </div>
-            ) : (
-              <div className="divide-y divide-khata-rule max-h-[260px] overflow-y-auto pr-1">
-                {cart.map((row) => (
-                  <div key={row.product._id} className="py-3 flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm text-ink-primary truncate">{row.product.name}</div>
-                      <div className="text-xs font-mono text-ink-muted">
-                        {formatINR(row.product.sellingPrice)} × {row.quantity} {row.product.unit}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => updateQty(row.product._id, -1)}
-                        className="w-8 h-8 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
-                        aria-label="Decrease quantity"
-                      >
-                        <Minus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                      </button>
-                      <span className="w-7 text-center font-mono text-sm">{row.quantity}</span>
-                      <button
-                        type="button"
-                        onClick={() => updateQty(row.product._id, 1)}
-                        className="w-8 h-8 rounded-lg bg-khata-raised hover:bg-khata-hover flex items-center justify-center"
-                        aria-label="Increase quantity"
-                      >
-                        <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCart((prev) => prev.filter((c) => c.product._id !== row.product._id))
-                        }
-                        className="w-8 h-8 rounded-lg text-ink-muted hover:text-vermilion hover:bg-vermilion-soft flex items-center justify-center ml-1"
-                        aria-label="Remove item"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => setMobileCartSheetOpen(true)}
+                  className="w-full h-14 px-4 rounded-xl bg-ink-primary text-khata-card shadow-sheet flex items-center justify-between"
+                >
+                  <span className="inline-flex items-center gap-2 text-sm font-medium">
+                    <ShoppingBag className="w-4 h-4 text-ochre-soft" strokeWidth={1.75} />
+                    <span>
+                      {totalCartItems} items ·{' '}
+                      <span className="font-mono">{formatINR(calculated.grandTotal)}</span>
+                    </span>
+                  </span>
+                  <span className="text-xs px-2.5 py-1 rounded-md bg-ochre text-white font-medium">
+                    Review & pay
+                  </span>
+                </button>
               </div>
             )}
 
-            {/* Discount & Ruled Totals */}
-            <div className="pt-3 border-t border-khata-rule space-y-2 text-sm">
-              <div className="flex items-center justify-between gap-3">
-                <label className="text-xs text-ink-secondary">{t('bill.billDiscount')}</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={billDiscountPercent}
-                  onChange={(e) => setBillDiscountPercent(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
-                  className="khata-input w-24 h-8 text-right font-mono"
-                />
-              </div>
-              <div className="flex justify-between text-xs text-ink-secondary">
-                <span>{t('bill.subtotal')}</span>
-                <span className="num">{formatINR(calculated.subtotal, 2)}</span>
-              </div>
-              {calculated.billDiscountAmount > 0 && (
-                <div className="flex justify-between text-xs text-forest">
-                  <span>{t('bill.discount')}</span>
-                  <span className="num">-{formatINR(calculated.billDiscountAmount, 2)}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-xs text-ink-secondary">
-                <span>{t('bill.gstIncluded')}</span>
-                <span className="num">{formatINR(calculated.gstTotal, 2)}</span>
-              </div>
-              <div className="flex justify-between items-baseline pt-2.5 border-t border-khata-rule-strong">
-                <span className="text-sm font-medium text-ink-primary">{t('bill.grandTotal')}</span>
-                <span className="text-2xl font-mono font-medium text-ink-primary">
-                  {formatINR(calculated.grandTotal)}
-                </span>
-              </div>
-            </div>
+            {/* Mobile Checkout Bottom Sheet */}
+            <Modal
+              open={mobileCartSheetOpen}
+              onClose={() => setMobileCartSheetOpen(false)}
+              title={`${t('bill.cartTitle')} (${totalCartItems})`}
+              maxWidth="max-w-md"
+            >
+              {renderCartCheckoutBody()}
+            </Modal>
 
-            {/* Payment Mode Picker */}
-            <div className="space-y-2.5">
-              <div className="text-xs text-ink-secondary">{t('bill.paymentMode')}</div>
-              <div className="grid grid-cols-5 gap-1.5">
-                {paymentOptions.map((opt) => (
+            {/* Full-Screen Show Customer UPI QR Modal */}
+            <Modal
+              open={fullScreenQrOpen}
+              onClose={() => setFullScreenQrOpen(false)}
+              title={store?.upiName || store?.name || 'UPI Payment'}
+              subtitle={store?.upiId}
+              maxWidth="max-w-sm"
+            >
+              <div className="flex flex-col items-center py-4 gap-4">
+                <QRCodeSVG value={liveUpiLink} size={230} bgColor="#ffffff" fgColor="#1F1B16" />
+                <div className="text-3xl font-mono font-medium text-ink-primary">
+                  {formatINR(calculated.grandTotal)}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFullScreenQrOpen(false)}
+                  className="btn-primary w-full"
+                >
+                  Done
+                </button>
+              </div>
+            </Modal>
+          </div>
+        ) : (
+          /* =============================================================
+             PC / DESKTOP UI: Wide Counter Terminal Split Cockpit
+             ============================================================= */
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-7 space-y-4">
+              <div className="flex flex-wrap gap-2.5">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search
+                    className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
+                    strokeWidth={1.5}
+                  />
+                  <input
+                    ref={searchRef}
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && search.trim()) {
+                        const exact = products.find(
+                          (p) =>
+                            p.barcode === search.trim() ||
+                            p.sku.toLowerCase() === search.trim().toLowerCase()
+                        );
+                        if (exact) {
+                          addProductToCart(exact);
+                          setSearch('');
+                        } else if (visibleProducts.length === 1) {
+                          addProductToCart(visibleProducts[0]);
+                          setSearch('');
+                        }
+                      }
+                    }}
+                    placeholder={t('bill.searchPlaceholder')}
+                    className="khata-input pl-9 h-11"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={openVoiceModal}
+                  className="btn-secondary h-11 px-3.5"
+                >
+                  <Mic className="w-4 h-4 text-ochre" strokeWidth={1.5} />
+                  <span>{t('voice.shortBtn')}</span>
+                  <span className="keycap">F8</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="btn-secondary h-11 px-3.5"
+                >
+                  <ScanBarcode className="w-4 h-4" strokeWidth={1.5} />
+                  <span>{t('bill.scanBarcode')}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {categories.map((cat) => (
                   <button
-                    key={opt.id}
+                    key={cat}
                     type="button"
-                    onClick={() => setPaymentMode(opt.id)}
-                    className={`h-10 rounded-lg text-xs font-medium border transition-colors ${
-                      paymentMode === opt.id
-                        ? 'bg-ochre text-white border-ochre'
-                        : 'bg-khata-raised border-khata-rule text-ink-secondary hover:text-ink-primary'
+                    onClick={() => setCategory(cat)}
+                    className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors ${
+                      category === cat
+                        ? 'bg-ink-primary text-khata-card'
+                        : 'bg-khata-card border border-khata-rule text-ink-secondary hover:bg-khata-raised'
                     }`}
                   >
-                    {opt.label}
+                    {cat === 'All' ? t('common.all') : cat}
                   </button>
                 ))}
               </div>
 
-              {paymentMode === 'CASH' && calculated.grandTotal > 0 && (
-                <div className="p-3 rounded-xl bg-khata-raised/70 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs text-ink-secondary">{t('bill.cashReceived')}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={cashReceived}
-                      onChange={(e) => setCashReceived(e.target.value)}
-                      placeholder={String(calculated.grandTotal)}
-                      className="khata-input w-28 h-8 text-right font-mono"
-                    />
-                  </div>
-                  {Number(cashReceived) >= calculated.grandTotal && (
-                    <div className="flex justify-between text-xs font-medium text-forest">
-                      <span>{t('bill.changeToReturn')}</span>
-                      <span className="num">{formatINR(cashChange)}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {paymentMode === 'SPLIT' && calculated.grandTotal > 0 && (
-                <div className="p-3 rounded-xl bg-khata-raised/70 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs text-ink-secondary">{t('bill.paidNow')}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={calculated.grandTotal}
-                      value={splitPaidAmount}
-                      onChange={(e) => setSplitPaidAmount(e.target.value)}
-                      placeholder="0"
-                      className="khata-input w-28 h-8 text-right font-mono"
-                    />
-                  </div>
-                  <div className="flex justify-between text-xs font-medium text-vermilion">
-                    <span>{t('bill.udhaarAdded')}</span>
-                    <span className="num">{formatINR(splitUdhaarNum)}</span>
-                  </div>
-                </div>
-              )}
-
-              {paymentMode === 'UPI' && liveUpiLink && (
-                <div className="p-3 rounded-xl bg-white border border-khata-rule flex items-center gap-3">
-                  <QRCodeSVG value={liveUpiLink} size={74} bgColor="#ffffff" fgColor="#1F1B16" />
-                  <div className="text-xs">
-                    <div className="font-medium text-ink-primary">{store?.upiName || store?.name}</div>
-                    <div className="font-mono text-ink-muted mt-0.5">{store?.upiId}</div>
-                    <div className="font-mono text-ochre-dark mt-1">
-                      {formatINR(calculated.grandTotal)}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {needsCustomer && !customerId && (
-                <div className="text-xs text-vermilion">{t('bill.selectCustomerForUdhaar')}</div>
-              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {visibleProducts.map((product) => {
+                  const inCart = cart.find((c) => c.product._id === product._id);
+                  const isOut = product.stock <= 0;
+                  const isLow = product.stock > 0 && product.stock <= product.minStock;
+                  return (
+                    <button
+                      key={product._id}
+                      type="button"
+                      disabled={isOut}
+                      onClick={() => addProductToCart(product)}
+                      className={`khata-card p-4 text-left flex flex-col justify-between gap-2.5 transition-colors active:scale-[0.99] ${
+                        isOut
+                          ? 'opacity-55 cursor-not-allowed'
+                          : inCart
+                            ? 'border-ochre bg-ochre-soft/35'
+                            : 'hover:border-khata-rule-strong'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-ink-primary leading-snug">
+                            {product.name}
+                          </div>
+                          <div className="text-[11px] font-mono text-ink-muted mt-0.5">
+                            {product.sku} · GST {product.gstRate}%
+                          </div>
+                        </div>
+                        {inCart && (
+                          <span className="shrink-0 px-2 h-6 rounded-md bg-ochre text-white font-mono text-xs flex items-center">
+                            {inCart.quantity}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between pt-2 border-t border-khata-rule">
+                        <div className="num text-base font-medium text-ink-primary">
+                          {formatINR(product.sellingPrice)}
+                          <span className="text-[11px] text-ink-muted font-sans font-normal">
+                            {' '}
+                            / {product.unit}
+                          </span>
+                        </div>
+                        <span
+                          className={`text-xs font-mono ${
+                            isOut
+                              ? 'text-vermilion'
+                              : isLow
+                                ? 'text-ochre-dark'
+                                : 'text-ink-muted'
+                          }`}
+                        >
+                          {isOut ? t('bill.outBadge') : `${product.stock} ${product.unit}`}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <button
-              type="button"
-              disabled={
-                cart.length === 0 ||
-                createSaleMutation.isPending ||
-                (needsCustomer && !customerId)
-              }
-              onClick={() => createSaleMutation.mutate()}
-              className="btn-primary w-full h-11 text-sm"
-            >
-              {createSaleMutation.isPending ? t('bill.generating') : t('bill.generateBill')}
-            </button>
+            <div className="lg:col-span-5 khata-card border-t-2 border-t-ochre p-5 space-y-4 lg:sticky lg:top-[76px]">
+              <div className="flex items-center justify-between pb-3 border-b border-khata-rule">
+                <h2 className="text-base font-medium text-ink-primary">{t('bill.cartTitle')}</h2>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs text-ink-muted">{totalCartItems} items</span>
+                  <span className="keycap">F4</span>
+                </div>
+              </div>
+              {renderCartCheckoutBody()}
+            </div>
           </div>
-        </div>
+        )
       ) : (
-        /* Bill History & Returns */
+        /* Bill History & Returns (Cards on Phone, Table on PC) */
         <div className="khata-card overflow-hidden">
           <div className="p-4 border-b border-khata-rule">
             <div className="relative max-w-sm">
@@ -687,73 +1105,124 @@ export const BillingPage: React.FC = () => {
               />
             </div>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead>
-                <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
-                  <th className="py-3 px-5 font-medium">Invoice</th>
-                  <th className="py-3 px-4 font-medium">{t('bill.customer')}</th>
-                  <th className="py-3 px-4 font-medium">{t('common.date')}</th>
-                  <th className="py-3 px-4 font-medium">{t('bill.paymentMode')}</th>
-                  <th className="py-3 px-4 font-medium">{t('common.status')}</th>
-                  <th className="py-3 px-4 font-medium text-right">{t('common.amount')}</th>
-                  <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-khata-rule">
-                {(salesHistory || []).map((sale) => (
-                  <tr key={sale._id} className="hover:bg-khata-raised/35">
-                    <td className="py-3 px-5 font-mono text-xs">{sale.invoiceNumber}</td>
-                    <td className="py-3 px-4">{sale.customerName}</td>
-                    <td className="py-3 px-4 text-xs text-ink-muted">
-                      {formatDateTime(sale.createdAt)}
-                    </td>
-                    <td className="py-3 px-4 text-xs">{sale.paymentMode}</td>
-                    <td className="py-3 px-4">
+
+          {isPhoneUI ? (
+            <div className="divide-y divide-khata-rule">
+              {(salesHistory || []).map((sale) => (
+                <div key={sale._id} className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-medium text-ink-primary">{sale.customerName}</div>
+                      <div className="text-xs font-mono text-ink-muted">
+                        {sale.invoiceNumber} · {sale.paymentMode} · {formatDateTime(sale.createdAt)}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="num font-medium text-ink-primary">{formatINR(sale.grandTotal)}</div>
                       <span
-                        className={`inline-flex px-2 py-0.5 rounded text-xs ${
-                          sale.status === 'RETURNED'
-                            ? 'bg-vermilion-soft text-vermilion'
-                            : 'bg-forest-soft text-forest'
+                        className={`text-[11px] ${
+                          sale.status === 'RETURNED' ? 'text-vermilion' : 'text-forest'
                         }`}
                       >
                         {sale.status === 'RETURNED' ? t('bill.returned') : t('bill.completed')}
                       </span>
-                    </td>
-                    <td className="py-3 px-4 text-right num font-medium">
-                      {formatINR(sale.grandTotal)}
-                    </td>
-                    <td className="py-3 px-5 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openReceipt(sale._id)}
-                          className="btn-ghost h-8 px-2.5 text-xs"
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openReceipt(sale._id)}
+                      className="btn-secondary h-9 flex-1 text-xs"
+                    >
+                      <ReceiptText className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <span>{t('dash.viewReceipt')}</span>
+                    </button>
+                    {sale.status === 'COMPLETED' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Return ${sale.invoiceNumber} and restore stock?`)) {
+                            returnSaleMutation.mutate(sale._id);
+                          }
+                        }}
+                        className="btn-secondary h-9 px-3 text-xs text-vermilion"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                    <th className="py-3 px-5 font-medium">Invoice</th>
+                    <th className="py-3 px-4 font-medium">{t('bill.customer')}</th>
+                    <th className="py-3 px-4 font-medium">{t('common.date')}</th>
+                    <th className="py-3 px-4 font-medium">{t('bill.paymentMode')}</th>
+                    <th className="py-3 px-4 font-medium">{t('common.status')}</th>
+                    <th className="py-3 px-4 font-medium text-right">{t('common.amount')}</th>
+                    <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-khata-rule">
+                  {(salesHistory || []).map((sale) => (
+                    <tr key={sale._id} className="hover:bg-khata-raised/35">
+                      <td className="py-3 px-5 font-mono text-xs">{sale.invoiceNumber}</td>
+                      <td className="py-3 px-4">{sale.customerName}</td>
+                      <td className="py-3 px-4 text-xs text-ink-muted">
+                        {formatDateTime(sale.createdAt)}
+                      </td>
+                      <td className="py-3 px-4 text-xs">{sale.paymentMode}</td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded text-xs ${
+                            sale.status === 'RETURNED'
+                              ? 'bg-vermilion-soft text-vermilion'
+                              : 'bg-forest-soft text-forest'
+                          }`}
                         >
-                          <ReceiptText className="w-3.5 h-3.5" strokeWidth={1.5} />
-                          <span>{t('dash.viewReceipt')}</span>
-                        </button>
-                        {sale.status === 'COMPLETED' && (
+                          {sale.status === 'RETURNED' ? t('bill.returned') : t('bill.completed')}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right num font-medium">
+                        {formatINR(sale.grandTotal)}
+                      </td>
+                      <td className="py-3 px-5 text-right">
+                        <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => {
-                              if (window.confirm(`Return ${sale.invoiceNumber} and restore stock?`)) {
-                                returnSaleMutation.mutate(sale._id);
-                              }
-                            }}
-                            className="btn-ghost h-8 px-2.5 text-xs text-vermilion hover:bg-vermilion-soft"
+                            onClick={() => openReceipt(sale._id)}
+                            className="btn-ghost h-8 px-2.5 text-xs"
                           >
-                            <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
-                            <span>{t('bill.returnBill')}</span>
+                            <ReceiptText className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            <span>{t('dash.viewReceipt')}</span>
                           </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                          {sale.status === 'COMPLETED' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Return ${sale.invoiceNumber} and restore stock?`)) {
+                                  returnSaleMutation.mutate(sale._id);
+                                }
+                              }}
+                              className="btn-ghost h-8 px-2.5 text-xs text-vermilion hover:bg-vermilion-soft"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
+                              <span>{t('bill.returnBill')}</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import {
   Search,
   UserPlus,
@@ -10,17 +11,24 @@ import {
   Pencil,
   Copy,
   ExternalLink,
-  Check
+  Check,
+  SkipForward
 } from 'lucide-react';
-import type { AppLanguage, Customer, UdhaarEntry } from '@vyapaarflow/shared';
+import type { AppLanguage, Customer, UdhaarEntry, UdhaarQueueItem } from '@vyapaarflow/shared';
 import { api } from '../lib/api';
 import { formatDateTime, formatINR } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useDevice } from '../context/DeviceContext';
 import { Modal } from '../components/Modal';
 
 export const UdhaarPage: React.FC = () => {
   const { t, language } = useLanguage();
+  const { isPhoneUI } = useDevice();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const activeTab = searchParams.get('tab') === 'queue' ? 'queue' : 'khata';
+  const [queueIndex, setQueueIndex] = useState(0);
 
   const [search, setSearch] = useState('');
   const [onlyPending, setOnlyPending] = useState(false);
@@ -69,6 +77,14 @@ export const UdhaarPage: React.FC = () => {
     }
   });
 
+  const { data: queueItems } = useQuery({
+    queryKey: ['udhaar-queue'],
+    queryFn: async () => {
+      const res = await api.get<{ success: boolean; data: UdhaarQueueItem[] }>('/udhaar/queue');
+      return res.data;
+    }
+  });
+
   const { data: customers, isLoading } = useQuery({
     queryKey: ['customers', search, onlyPending],
     queryFn: async () => {
@@ -88,14 +104,21 @@ export const UdhaarPage: React.FC = () => {
     enabled: !!ledgerCustomer
   });
 
+  const riskByCustomerId = useMemo(
+    () => new Map((queueItems || []).map((q) => [q.customer._id, q])),
+    [queueItems]
+  );
+
   const invalidateAll = () => {
     [
       'customers',
       'customers-list',
       'customers-pending-dash',
       'udhaar-summary',
+      'udhaar-queue',
       'customer-ledger',
-      'analytics-overview'
+      'analytics-overview',
+      'galla-today'
     ].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
   };
 
@@ -159,37 +182,89 @@ export const UdhaarPage: React.FC = () => {
     });
   };
 
-  const openAddCustomer = () => {
-    setEditingCustomer(null);
-    setCustForm({ name: '', mobile: '', address: '', creditLimit: 10000, notes: '' });
-    setCustModalOpen(true);
+  const renderRiskBadge = (risk?: UdhaarQueueItem) => {
+    if (!risk) return null;
+    const style =
+      risk.riskLevel === 'OVERDUE'
+        ? 'bg-vermilion-soft text-vermilion'
+        : risk.riskLevel === 'FOLLOW_UP'
+          ? 'bg-ochre-soft text-ochre-dark'
+          : 'bg-khata-raised text-ink-secondary';
+    const label =
+      risk.riskLevel === 'OVERDUE'
+        ? t('queue.overdue')
+        : risk.riskLevel === 'FOLLOW_UP'
+          ? t('queue.followUp')
+          : t('queue.prompt');
+    return (
+      <span className={`inline-flex px-2 py-0.5 rounded text-[11px] font-mono ${style}`}>
+        {label} · {risk.daysPending}
+        {t('queue.daysPending')}
+      </span>
+    );
   };
 
-  const openEditCustomer = (c: Customer) => {
-    setEditingCustomer(c);
-    setCustForm({
-      name: c.name,
-      mobile: c.mobile,
-      address: c.address || '',
-      creditLimit: c.creditLimit,
-      notes: c.notes || ''
-    });
-    setCustModalOpen(true);
-  };
+  const queue = queueItems || [];
+  const currentQueueItem = queue[queueIndex];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Header + Tabs */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
+          <h1 className={`${isPhoneUI ? 'text-2xl' : 'text-[28px]'} leading-[1.15] font-medium text-ink-primary`}>
             {t('udhaar.title')}
           </h1>
           <p className="text-sm text-ink-secondary mt-1">{t('udhaar.subtitle')}</p>
         </div>
-        <button type="button" onClick={openAddCustomer} className="btn-primary">
-          <UserPlus className="w-4 h-4" strokeWidth={1.5} />
-          <span>{t('udhaar.addCustomer')}</span>
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex p-1 rounded-lg bg-khata-raised border border-khata-rule">
+            <button
+              type="button"
+              onClick={() => setSearchParams({})}
+              className={`h-8 px-3 rounded-md text-xs font-medium transition-colors ${
+                activeTab === 'khata'
+                  ? 'bg-khata-card text-ink-primary shadow-khata'
+                  : 'text-ink-secondary'
+              }`}
+            >
+              {t('nav.udhaar')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setQueueIndex(0);
+                setSearchParams({ tab: 'queue' });
+              }}
+              className={`h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                activeTab === 'queue'
+                  ? 'bg-khata-card text-ink-primary shadow-khata'
+                  : 'text-ink-secondary'
+              }`}
+            >
+              <span>{t('queue.tab')}</span>
+              {queue.length > 0 && (
+                <span className="font-mono text-[11px] bg-vermilion-soft text-vermilion px-1.5 rounded">
+                  {queue.length}
+                </span>
+              )}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setEditingCustomer(null);
+              setCustForm({ name: '', mobile: '', address: '', creditLimit: 10000, notes: '' });
+              setCustModalOpen(true);
+            }}
+            className="btn-primary h-9 px-3.5 text-xs"
+          >
+            <UserPlus className="w-4 h-4" strokeWidth={1.5} />
+            <span>{t('udhaar.addCustomer')}</span>
+          </button>
+        </div>
       </div>
 
       {errorMsg && (
@@ -199,167 +274,405 @@ export const UdhaarPage: React.FC = () => {
       )}
 
       {/* 3 Compact Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('udhaar.totalReceivable')}</div>
-          <div className="mt-2 text-[28px] leading-none font-medium num text-vermilion">
+      <div className={`grid gap-3 ${isPhoneUI ? 'grid-cols-3' : 'grid-cols-1 sm:grid-cols-3'}`}>
+        <div className="khata-card p-4 sm:p-5">
+          <div className="text-[11px] sm:text-xs text-ink-secondary">{t('udhaar.totalReceivable')}</div>
+          <div className={`mt-1.5 font-medium num text-vermilion ${isPhoneUI ? 'text-lg' : 'text-[28px] leading-none'}`}>
             {formatINR(summary?.totalReceivable)}
           </div>
         </div>
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('udhaar.pendingCustomers')}</div>
-          <div className="mt-2 text-[28px] leading-none font-medium num text-ink-primary">
+        <div className="khata-card p-4 sm:p-5">
+          <div className="text-[11px] sm:text-xs text-ink-secondary">{t('udhaar.pendingCustomers')}</div>
+          <div className={`mt-1.5 font-medium num text-ink-primary ${isPhoneUI ? 'text-lg' : 'text-[28px] leading-none'}`}>
             {summary?.pendingCustomersCount ?? 0}
           </div>
         </div>
-        <div className="khata-card p-5">
-          <div className="text-xs text-ink-secondary">{t('udhaar.collected30d')}</div>
-          <div className="mt-2 text-[28px] leading-none font-medium num text-forest">
+        <div className="khata-card p-4 sm:p-5">
+          <div className="text-[11px] sm:text-xs text-ink-secondary">{t('udhaar.collected30d')}</div>
+          <div className={`mt-1.5 font-medium num text-forest ${isPhoneUI ? 'text-lg' : 'text-[28px] leading-none'}`}>
             {formatINR(summary?.totalCollected30d)}
           </div>
         </div>
       </div>
 
-      {/* Controls */}
-      <div className="khata-card p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <Search
-            className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
-            strokeWidth={1.5}
-          />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t('common.search')}
-            className="khata-input h-9 pl-9"
-          />
-        </div>
-        <label className="inline-flex items-center gap-2 text-sm text-ink-secondary cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={onlyPending}
-            onChange={(e) => setOnlyPending(e.target.checked)}
-            className="rounded border-khata-rule-strong accent-ochre w-4 h-4"
-          />
-          <span>{t('udhaar.onlyPending')}</span>
-        </label>
-      </div>
+      {activeTab === 'queue' ? (
+        /* =============================================================
+           MORNING UDHAAR COLLECTION QUEUE (Sequential 1-Tap Round)
+           ============================================================= */
+        <div className="space-y-5">
+          {queue.length === 0 ? (
+            <div className="khata-card p-8 text-center text-sm text-forest">
+              All customer accounts are settled
+            </div>
+          ) : !currentQueueItem ? (
+            <div className="khata-card p-8 text-center space-y-3">
+              <div className="text-base font-medium text-forest">{t('queue.allDone')}</div>
+              <button
+                type="button"
+                onClick={() => setQueueIndex(0)}
+                className="btn-secondary"
+              >
+                Start again
+              </button>
+            </div>
+          ) : (
+            <div className="khata-card border-t-2 border-t-ochre p-6 max-w-xl mx-auto space-y-5">
+              <div className="flex items-center justify-between text-xs text-ink-muted font-mono">
+                <span>
+                  {queueIndex + 1} / {queue.length}
+                </span>
+                {renderRiskBadge(currentQueueItem)}
+              </div>
 
-      {/* Customer Khata Table */}
-      <div className="khata-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead>
-              <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
-                <th className="py-3 px-5 font-medium">{t('bill.customer')}</th>
-                <th className="py-3 px-4 font-medium text-right">{t('udhaar.totalPurchased')}</th>
-                <th className="py-3 px-4 font-medium text-right">{t('udhaar.balance')}</th>
-                <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-khata-rule">
-              {isLoading ? (
-                <tr>
-                  <td colSpan={4} className="py-10 text-center text-ink-muted">
-                    {t('common.loading')}
-                  </td>
-                </tr>
-              ) : (customers || []).length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="py-10 text-center text-ink-muted">
-                    {t('common.empty')}
-                  </td>
-                </tr>
-              ) : (
-                (customers || []).map((c) => (
-                  <tr key={c._id} className="hover:bg-khata-raised/35 transition-colors">
-                    <td className="py-3.5 px-5">
-                      <div className="font-medium text-ink-primary">{c.name}</div>
-                      <div className="text-xs text-ink-muted font-mono mt-0.5">
-                        {c.mobile}
-                        {c.address ? ` · ${c.address}` : ''}
+              <div>
+                <div className="text-xl font-medium text-ink-primary">
+                  {currentQueueItem.customer.name}
+                </div>
+                <div className="text-sm font-mono text-ink-secondary mt-0.5">
+                  {currentQueueItem.customer.mobile}
+                </div>
+                <div className="mt-4 text-3xl font-mono font-medium text-vermilion">
+                  {formatINR(currentQueueItem.customer.udhaarBalance)}
+                </div>
+                {currentQueueItem.customer.notes && (
+                  <p className="text-xs text-ink-muted mt-1">{currentQueueItem.customer.notes}</p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => loadReminder(currentQueueItem.customer, language)}
+                  className="btn-primary h-11 bg-forest hover:bg-[#166534]"
+                >
+                  <MessageSquare className="w-4 h-4" strokeWidth={1.5} />
+                  <span>{t('udhaar.whatsapp')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPayCustomer(currentQueueItem.customer);
+                    setPayForm({
+                      amount: String(currentQueueItem.customer.udhaarBalance),
+                      paymentMode: 'UPI',
+                      note: ''
+                    });
+                  }}
+                  className="btn-primary h-11"
+                >
+                  <IndianRupee className="w-4 h-4" strokeWidth={1.5} />
+                  <span>{t('udhaar.receivePayment')}</span>
+                </button>
+              </div>
+
+              <div className="flex justify-between items-center pt-3 border-t border-khata-rule">
+                <button
+                  type="button"
+                  onClick={() => setLedgerCustomer(currentQueueItem.customer)}
+                  className="btn-ghost text-xs"
+                >
+                  <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{t('udhaar.viewLedger')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQueueIndex((i) => i + 1)}
+                  className="btn-secondary h-9 px-3.5 text-xs"
+                >
+                  <span>{t('queue.skipNext')}</span>
+                  <SkipForward className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Full Prioritized Overdue List */}
+          {queue.length > 0 && (
+            <div className="khata-card divide-y divide-khata-rule">
+              {queue.map((item, idx) => (
+                <button
+                  key={item.customer._id}
+                  type="button"
+                  onClick={() => setQueueIndex(idx)}
+                  className={`w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                    idx === queueIndex ? 'bg-ochre-soft/35' : 'hover:bg-khata-raised/35'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-ink-primary truncate">
+                      {item.customer.name}
+                    </div>
+                    <div className="mt-1">{renderRiskBadge(item)}</div>
+                  </div>
+                  <span className="num font-medium text-vermilion shrink-0">
+                    {formatINR(item.customer.udhaarBalance)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        /* =============================================================
+           CUSTOMER KHATA DIRECTORY (Phone Action Cards vs PC Table)
+           ============================================================= */
+        <>
+          <div className="khata-card p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[200px] max-w-md">
+              <Search
+                className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2"
+                strokeWidth={1.5}
+              />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('common.search')}
+                className="khata-input h-9 pl-9"
+              />
+            </div>
+            <label className="inline-flex items-center gap-2 text-sm text-ink-secondary cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={onlyPending}
+                onChange={(e) => setOnlyPending(e.target.checked)}
+                className="rounded border-khata-rule-strong accent-ochre w-4 h-4"
+              />
+              <span>{t('udhaar.onlyPending')}</span>
+            </label>
+          </div>
+
+          {isPhoneUI ? (
+            /* PHONE UI: Thumb-Friendly Customer Khata Action Cards */
+            <div className="space-y-3">
+              {(customers || []).map((c) => {
+                const risk = riskByCustomerId.get(c._id);
+                return (
+                  <div key={c._id} className="khata-card p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-ink-primary">{c.name}</div>
+                        <div className="text-xs font-mono text-ink-muted">{c.mobile}</div>
+                        {risk && <div className="mt-1">{renderRiskBadge(risk)}</div>}
                       </div>
-                    </td>
-                    <td className="py-3.5 px-4 text-right num text-ink-secondary">
-                      {formatINR(c.totalPurchased)}
-                    </td>
-                    <td className="py-3.5 px-4 text-right">
-                      {c.udhaarBalance > 0 ? (
-                        <span className="inline-flex px-2.5 py-0.5 rounded-md bg-vermilion-soft text-vermilion num font-medium">
-                          {formatINR(c.udhaarBalance)}
-                        </span>
-                      ) : (
-                        <span className="inline-flex px-2.5 py-0.5 rounded-md bg-forest-soft text-forest text-xs">
-                          {t('udhaar.settled')}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-5 text-right">
-                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                        {c.udhaarBalance > 0 && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPayCustomer(c);
-                                setPayForm({
-                                  amount: String(c.udhaarBalance),
-                                  paymentMode: 'UPI',
-                                  note: ''
-                                });
-                              }}
-                              className="btn-primary h-8 px-2.5 text-xs"
-                            >
-                              <IndianRupee className="w-3.5 h-3.5" strokeWidth={1.5} />
-                              <span>{t('udhaar.receivePayment')}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => loadReminder(c, language)}
-                              className="btn-secondary h-8 px-2.5 text-xs text-forest border-forest/25"
-                            >
-                              <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
-                              <span>{t('udhaar.whatsapp')}</span>
-                            </button>
-                          </>
+                      <div className="text-right shrink-0">
+                        {c.udhaarBalance > 0 ? (
+                          <div className="text-base font-mono font-medium text-vermilion">
+                            {formatINR(c.udhaarBalance)}
+                          </div>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-forest-soft text-forest text-xs">
+                            {t('udhaar.settled')}
+                          </span>
                         )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-khata-rule">
+                      {c.udhaarBalance > 0 ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayCustomer(c);
+                              setPayForm({
+                                amount: String(c.udhaarBalance),
+                                paymentMode: 'UPI',
+                                note: ''
+                              });
+                            }}
+                            className="btn-primary h-10 text-xs"
+                          >
+                            <IndianRupee className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            <span>{t('udhaar.receivePayment')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => loadReminder(c, language)}
+                            className="btn-secondary h-10 text-xs text-forest border-forest/25"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            <span>{t('udhaar.whatsapp')}</span>
+                          </button>
+                        </>
+                      ) : (
                         <button
                           type="button"
                           onClick={() => {
                             setCreditCustomer(c);
                             setCreditForm({ amount: '', note: '' });
                           }}
-                          className="btn-secondary h-8 px-2.5 text-xs"
+                          className="btn-secondary h-10 text-xs col-span-2"
                         >
                           <PlusCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
                           <span>{t('udhaar.addCredit')}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setLedgerCustomer(c)}
-                          className="btn-ghost h-8 px-2.5 text-xs"
-                        >
-                          <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
-                          <span>{t('udhaar.viewLedger')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditCustomer(c)}
-                          className="btn-ghost h-8 px-2"
-                          title={t('common.edit')}
-                        >
-                          <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setLedgerCustomer(c)}
+                        className="text-ochre font-medium inline-flex items-center gap-1"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        <span>{t('udhaar.viewLedger')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreditCustomer(c);
+                          setCreditForm({ amount: '', note: '' });
+                        }}
+                        className="text-ink-secondary"
+                      >
+                        + {t('udhaar.addCredit')}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            /* PC UI: Ledger Table with Risk Badges */
+            <div className="khata-card overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead>
+                    <tr className="border-b border-khata-rule bg-khata-raised/50 text-xs text-ink-secondary">
+                      <th className="py-3 px-5 font-medium">{t('bill.customer')}</th>
+                      <th className="py-3 px-4 font-medium">{t('common.status')}</th>
+                      <th className="py-3 px-4 font-medium text-right">{t('udhaar.totalPurchased')}</th>
+                      <th className="py-3 px-4 font-medium text-right">{t('udhaar.balance')}</th>
+                      <th className="py-3 px-5 font-medium text-right">{t('common.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-khata-rule">
+                    {isLoading ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-ink-muted">
+                          {t('common.loading')}
+                        </td>
+                      </tr>
+                    ) : (customers || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-ink-muted">
+                          {t('common.empty')}
+                        </td>
+                      </tr>
+                    ) : (
+                      (customers || []).map((c) => {
+                        const risk = riskByCustomerId.get(c._id);
+                        return (
+                          <tr key={c._id} className="hover:bg-khata-raised/35 transition-colors">
+                            <td className="py-3.5 px-5">
+                              <div className="font-medium text-ink-primary">{c.name}</div>
+                              <div className="text-xs text-ink-muted font-mono mt-0.5">
+                                {c.mobile}
+                                {c.address ? ` · ${c.address}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              {c.udhaarBalance > 0 ? (
+                                renderRiskBadge(risk)
+                              ) : (
+                                <span className="inline-flex px-2 py-0.5 rounded bg-forest-soft text-forest text-xs">
+                                  {t('udhaar.settled')}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 text-right num text-ink-secondary">
+                              {formatINR(c.totalPurchased)}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              {c.udhaarBalance > 0 ? (
+                                <span className="inline-flex px-2.5 py-0.5 rounded-md bg-vermilion-soft text-vermilion num font-medium">
+                                  {formatINR(c.udhaarBalance)}
+                                </span>
+                              ) : (
+                                <span className="num text-ink-muted">₹0</span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-5 text-right">
+                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                {c.udhaarBalance > 0 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPayCustomer(c);
+                                        setPayForm({
+                                          amount: String(c.udhaarBalance),
+                                          paymentMode: 'UPI',
+                                          note: ''
+                                        });
+                                      }}
+                                      className="btn-primary h-8 px-2.5 text-xs"
+                                    >
+                                      <IndianRupee className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                      <span>{t('udhaar.receivePayment')}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => loadReminder(c, language)}
+                                      className="btn-secondary h-8 px-2.5 text-xs text-forest border-forest/25"
+                                    >
+                                      <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                      <span>{t('udhaar.whatsapp')}</span>
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCreditCustomer(c);
+                                    setCreditForm({ amount: '', note: '' });
+                                  }}
+                                  className="btn-secondary h-8 px-2.5 text-xs"
+                                >
+                                  <PlusCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                  <span>{t('udhaar.addCredit')}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setLedgerCustomer(c)}
+                                  className="btn-ghost h-8 px-2.5 text-xs"
+                                >
+                                  <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                  <span>{t('udhaar.viewLedger')}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCustomer(c);
+                                    setCustForm({
+                                      name: c.name,
+                                      mobile: c.mobile,
+                                      address: c.address || '',
+                                      creditLimit: c.creditLimit,
+                                      notes: c.notes || ''
+                                    });
+                                    setCustModalOpen(true);
+                                  }}
+                                  className="btn-ghost h-8 px-2"
+                                  title={t('common.edit')}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
       {/* Add / Edit Customer Modal */}
       <Modal

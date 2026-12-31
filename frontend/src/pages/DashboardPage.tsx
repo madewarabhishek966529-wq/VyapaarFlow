@@ -10,15 +10,25 @@ import {
   CartesianGrid,
   Tooltip
 } from 'recharts';
-import { MessageSquare, ArrowRight, ReceiptText } from 'lucide-react';
+import {
+  MessageSquare,
+  ArrowRight,
+  ReceiptText,
+  Mic,
+  ScanBarcode,
+  Wallet,
+  BookOpen
+} from 'lucide-react';
 import type { AnalyticsOverview, Customer, Sale, StoreProfile } from '@vyapaarflow/shared';
 import { api } from '../lib/api';
 import { formatDateTime, formatINR, formatShortDay } from '../lib/format';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useDevice } from '../context/DeviceContext';
 import { ReceiptModal } from '../components/ReceiptModal';
 
 export const DashboardPage: React.FC = () => {
   const { t, language } = useLanguage();
+  const { isPhoneUI, openVoiceModal } = useDevice();
   const [receiptState, setReceiptState] = useState<{
     open: boolean;
     sale: Sale | null;
@@ -71,6 +81,179 @@ export const DashboardPage: React.FC = () => {
     );
   }
 
+  // =========================================================================
+  // PHONE UI: "Pocket Dukaan" Home — Today's Galla Card + 2x2 Thumb Actions
+  // =========================================================================
+  if (isPhoneUI) {
+    return (
+      <div className="space-y-4">
+        {/* Compact Today's Galla Hero Card */}
+        <div className="khata-card border-t-2 border-t-ochre p-5 space-y-4">
+          <div className="flex items-start justify-between">
+            <div>
+              <div className="text-xs text-ink-secondary">{t('dash.todaySales')}</div>
+              <div className="mt-1 text-3xl font-mono font-medium text-ink-primary">
+                {formatINR(overview.todaySales)}
+              </div>
+              <div className="mt-1 text-xs text-ink-muted num">
+                {overview.todayBills} {t('dash.billsCount')}
+              </div>
+            </div>
+            <Link
+              to="/galla"
+              className="btn-secondary h-8 px-2.5 text-xs shrink-0"
+            >
+              <Wallet className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>{t('nav.galla')}</span>
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-3 border-t border-khata-rule">
+            <div>
+              <div className="text-[11px] text-ink-muted">{t('ana.netProfit')}</div>
+              <div className="text-sm font-mono font-medium text-forest mt-0.5">
+                {formatINR(overview.netProfit)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-ink-muted">{t('dash.pendingUdhaar')}</div>
+              <div className="text-sm font-mono font-medium text-ochre-dark mt-0.5">
+                {formatINR(overview.totalUdhaarDue)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-ink-muted">{t('dash.lowStock')}</div>
+              <div className="text-sm font-mono font-medium text-vermilion mt-0.5">
+                {overview.lowStockCount}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 2x2 Thumb-Zone Quick Action Grid */}
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={openVoiceModal}
+            className="khata-card p-4 text-left flex flex-col gap-2 active:scale-[0.98] bg-ochre text-white border-ochre"
+          >
+            <Mic className="w-5 h-5" strokeWidth={1.75} />
+            <div className="text-sm font-medium">{t('voice.shortBtn')}</div>
+            <div className="text-[11px] opacity-85">Speak EN / हिं / मरा</div>
+          </button>
+
+          <Link
+            to="/billing"
+            className="khata-card p-4 text-left flex flex-col gap-2 active:scale-[0.98]"
+          >
+            <ScanBarcode className="w-5 h-5 text-ochre" strokeWidth={1.5} />
+            <div className="text-sm font-medium text-ink-primary">{t('nav.newBill')}</div>
+            <div className="text-[11px] text-ink-muted">Scan, tap & UPI QR</div>
+          </Link>
+
+          <Link
+            to="/udhaar?tab=queue"
+            className="khata-card p-4 text-left flex flex-col gap-2 active:scale-[0.98]"
+          >
+            <BookOpen className="w-5 h-5 text-vermilion" strokeWidth={1.5} />
+            <div className="text-sm font-medium text-ink-primary">{t('queue.tab')}</div>
+            <div className="text-[11px] text-ink-muted num">
+              {overview.udhaarCustomerCount} {t('dash.customersDue')}
+            </div>
+          </Link>
+
+          <Link
+            to="/inventory?tab=reorder"
+            className="khata-card p-4 text-left flex flex-col gap-2 active:scale-[0.98]"
+          >
+            <Wallet className="w-5 h-5 text-forest" strokeWidth={1.5} />
+            <div className="text-sm font-medium text-ink-primary">{t('reorder.tab')}</div>
+            <div className="text-[11px] text-ink-muted num">
+              {overview.lowStockCount} {t('dash.lowStock')}
+            </div>
+          </Link>
+        </div>
+
+        {/* Mobile Pending Udhaar Action Cards */}
+        {(pendingCustomers || []).length > 0 && (
+          <div className="khata-card p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-medium text-ink-primary">{t('dash.pendingUdhaar')}</h2>
+              <Link to="/udhaar?tab=queue" className="text-xs text-ochre">
+                {t('queue.tab')}
+              </Link>
+            </div>
+            <div className="divide-y divide-khata-rule">
+              {(pendingCustomers || []).slice(0, 3).map((cust) => (
+                <div key={cust._id} className="py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-ink-primary truncate">{cust.name}</div>
+                    <div className="text-xs font-mono text-vermilion">
+                      {formatINR(cust.udhaarBalance)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickRemind(cust._id)}
+                    className="btn-secondary h-9 px-3 text-xs text-forest"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>{t('dash.remind')}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Recent Bills Cards */}
+        <div className="khata-card p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-medium text-ink-primary">{t('dash.recentBills')}</h2>
+            <Link to="/billing" className="text-xs text-ochre">
+              {t('bill.tabHistory')}
+            </Link>
+          </div>
+          <div className="divide-y divide-khata-rule">
+            {overview.recentSales.slice(0, 5).map((sale) => (
+              <button
+                key={sale._id}
+                type="button"
+                onClick={() => openReceipt(sale._id)}
+                className="w-full py-2.5 flex items-center justify-between gap-3 text-left"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm text-ink-primary truncate">{sale.customerName}</div>
+                  <div className="text-xs text-ink-muted font-mono">
+                    {sale.invoiceNumber} · {sale.paymentMode}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-sm font-mono font-medium text-ink-primary">
+                    {formatINR(sale.grandTotal)}
+                  </div>
+                  <div className="text-[11px] text-ochre">{t('dash.viewReceipt')}</div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <ReceiptModal
+          open={receiptState.open}
+          onClose={() => setReceiptState((s) => ({ ...s, open: false }))}
+          sale={receiptState.sale}
+          store={receiptState.store}
+          receiptText={receiptState.receiptText}
+          upiLink={receiptState.upiLink}
+        />
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // PC / DESKTOP UI: Wide Counter Ledger Overview
+  // =========================================================================
   const chartData = overview.dailySeries.map((d) => ({
     ...d,
     label: formatShortDay(d.date)
@@ -78,7 +261,6 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Page Title */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[28px] leading-[1.15] font-medium text-ink-primary">
@@ -86,15 +268,21 @@ export const DashboardPage: React.FC = () => {
           </h1>
           <p className="text-sm text-ink-secondary mt-1">{t('dash.subtitle')}</p>
         </div>
-        <div className="text-xs text-ink-muted font-mono">
-          {t('dash.supplierPayable')}:{' '}
-          <span className="text-ink-primary font-medium">
-            {formatINR(overview.totalSupplierPayable)}
+        <div className="flex items-center gap-4 text-xs text-ink-muted font-mono">
+          <span>
+            {t('dash.supplierPayable')}:{' '}
+            <span className="text-ink-primary font-medium">
+              {formatINR(overview.totalSupplierPayable)}
+            </span>
           </span>
+          <Link to="/galla" className="btn-secondary h-8 px-3 text-xs font-sans">
+            <Wallet className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>{t('nav.galla')}</span>
+          </Link>
         </div>
       </div>
 
-      {/* 4 Compact Equal-Height Stat Cards (numbers only, zero decorative clutter) */}
+      {/* 4 Compact Equal-Height Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="khata-card p-5">
           <div className="text-xs text-ink-secondary">{t('dash.todaySales')}</div>
@@ -219,16 +407,16 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right 1/3: Needs Attention List */}
+        {/* Right 1/3: Needs Attention + Smart Reorder & Morning Queue Links */}
         <div className="khata-card p-6 flex flex-col justify-between gap-5">
           <div>
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-base font-medium text-ink-primary">{t('dash.attentionList')}</h2>
               <Link
-                to="/inventory?filter=low"
+                to="/inventory?tab=reorder"
                 className="text-xs text-ochre hover:text-ochre-hover inline-flex items-center gap-1"
               >
-                <span>{t('dash.restock')}</span>
+                <span>{t('reorder.tab')}</span>
                 <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.5} />
               </Link>
             </div>
@@ -262,8 +450,8 @@ export const DashboardPage: React.FC = () => {
           <div className="pt-4 border-t border-khata-rule">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-medium text-ink-primary">{t('dash.pendingUdhaar')}</h3>
-              <Link to="/udhaar" className="text-xs text-ochre hover:text-ochre-hover">
-                {t('nav.udhaar')}
+              <Link to="/udhaar?tab=queue" className="text-xs text-ochre hover:text-ochre-hover">
+                {t('queue.tab')}
               </Link>
             </div>
             <div className="divide-y divide-khata-rule">

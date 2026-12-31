@@ -125,3 +125,18 @@ export const subscriptionChangeSchema = z.object({
   planId: z.enum(PLAN_IDS),
   cycle: z.enum(['MONTHLY', 'YEARLY']).default('MONTHLY')
 });
+
+export const gallaCloseSchema = z.object({
+  openingCash: z.number().min(0),
+  denominations: z.object({
+    n500: z.number().int().min(0).default(0),
+    n200: z.number().int().min(0).default(0),
+    n100: z.number().int().min(0).default(0),
+    n50: z.number().int().min(0).default(0),
+    n20: z.number().int().min(0).default(0),
+    n10: z.number().int().min(0).default(0),
+    coins: z.number().min(0).default(0)
+  }),
+  note: z.string().max(240).optional()
+});
+
