@@ -1,27 +1,78 @@
+import { isSupabaseConfigured, supabase } from './supabase';
+
 const BASE_URL =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_URL) || '/api';
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
 
 interface RequestOptions extends RequestInit {
   data?: unknown;
   skipAuthRefresh?: boolean;
 }
 
+const PUBLIC_AUTH_ENDPOINTS =
+  /^\/auth\/(login|register|refresh|logout|forgot-password|reset-password|supabase\/onboard)$/;
+
 let refreshPromise: Promise<boolean> | null = null;
+
+async function getSupabaseAccessToken(): Promise<string | null> {
+  if (!supabase) return null;
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token || null;
+  } catch {
+    return null;
+  }
+}
 
 async function tryRefreshSession(): Promise<boolean> {
   if (!refreshPromise) {
-    refreshPromise = fetch(`${BASE_URL}/auth/refresh`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' }
-    })
-      .then((res) => res.ok)
-      .catch(() => false)
-      .finally(() => {
-        refreshPromise = null;
-      });
+    refreshPromise = (async () => {
+      if (isSupabaseConfigured && supabase) {
+        try {
+          const { data, error } = await supabase.auth.refreshSession();
+          return !error && Boolean(data.session?.access_token);
+        } catch {
+          return false;
+        }
+      }
+      return fetch(`${BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' }
+      })
+        .then((res) => res.ok)
+        .catch(() => false);
+    })().finally(() => {
+      refreshPromise = null;
+    });
   }
   return refreshPromise;
+}
+
+async function buildAuthHeaders(extra?: HeadersInit, includeJson = true): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
+    ...(extra as Record<string, string>)
+  };
+
+  if (!headers.Authorization && isSupabaseConfigured) {
+    const accessToken = await getSupabaseAccessToken();
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
+    }
+  }
+  return headers;
 }
 
 export async function apiRequest<T = any>(
@@ -29,10 +80,7 @@ export async function apiRequest<T = any>(
   options: RequestOptions = {}
 ): Promise<T> {
   const { data: bodyData, skipAuthRefresh, ...fetchOpts } = options;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(fetchOpts.headers as Record<string, string>)
-  };
+  const headers = await buildAuthHeaders(fetchOpts.headers, true);
 
   const config: RequestInit = {
     ...fetchOpts,
@@ -46,12 +94,16 @@ export async function apiRequest<T = any>(
 
   let res = await fetch(`${BASE_URL}${endpoint}`, config);
 
-  // Silent single-flight cookie refresh on expired access token
-  if (res.status === 401 && !skipAuthRefresh && !endpoint.startsWith('/auth/')) {
+  // Silent single-flight refresh on expired access token
+  if (res.status === 401 && !skipAuthRefresh && !PUBLIC_AUTH_ENDPOINTS.test(endpoint)) {
     const refreshed = await tryRefreshSession();
     if (refreshed) {
-      res = await fetch(`${BASE_URL}${endpoint}`, config);
-    } else {
+      const freshHeaders = await buildAuthHeaders(fetchOpts.headers, true);
+      res = await fetch(`${BASE_URL}${endpoint}`, {
+        ...config,
+        headers: freshHeaders
+      });
+    } else if (endpoint !== '/auth/me') {
       window.dispatchEvent(new Event('vf:session-expired'));
     }
   }
@@ -59,9 +111,49 @@ export async function apiRequest<T = any>(
   const body = await res.json().catch(() => ({}));
 
   if (!res.ok) {
-    throw new Error(body?.message || body?.errors?.[0]?.message || 'Request failed');
+    throw new ApiError(
+      body?.message || body?.errors?.[0]?.message || 'Request failed',
+      res.status,
+      body?.code
+    );
   }
   return body;
+}
+
+async function downloadCsv(endpoint: string, filename: string): Promise<void> {
+  let headers = await buildAuthHeaders(undefined, false);
+  let res = await fetch(`${BASE_URL}${endpoint}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers
+  });
+
+  if (res.status === 401) {
+    const refreshed = await tryRefreshSession();
+    if (refreshed) {
+      headers = await buildAuthHeaders(undefined, false);
+      res = await fetch(`${BASE_URL}${endpoint}`, {
+        method: 'GET',
+        credentials: 'include',
+        headers
+      });
+    }
+  }
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new ApiError(body?.message || 'Could not export CSV report', res.status, body?.code);
+  }
+
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
 }
 
 export const api = {
@@ -73,6 +165,7 @@ export const api = {
     apiRequest<T>(endpoint, { ...options, method: 'PUT', data }),
   delete: <T = any>(endpoint: string, options?: RequestOptions) =>
     apiRequest<T>(endpoint, { ...options, method: 'DELETE' }),
+  downloadCsv,
   csvUrl: (endpoint: string) => `${BASE_URL}${endpoint}`
 };
 

@@ -4,6 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { UserRole } from '@vyapaarflow/shared';
 import { ENV } from '../config/env';
 import { User } from '../models';
+import * as supabaseAuth from '../services/supabaseAuth';
 
 export const ACCESS_COOKIE = 'vf_access';
 export const REFRESH_COOKIE = 'vf_refresh';
@@ -96,30 +97,79 @@ export function clearAuthCookies(res: Response): void {
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const cookies = parseCookies(req.headers.cookie);
-    let token = cookies[ACCESS_COOKIE];
+    const cookieToken = cookies[ACCESS_COOKIE];
+    const bearerToken = req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7).trim()
+      : '';
 
-    if (!token && req.headers.authorization?.startsWith('Bearer ')) {
-      token = req.headers.authorization.slice(7).trim();
-    }
-
+    const token = bearerToken || cookieToken;
     if (!token) {
       res.status(401).json({ success: false, message: 'Authentication required' });
       return;
     }
 
-    const decoded = jwt.verify(token, ENV.jwtSecret, {
-      algorithms: ['HS256']
-    }) as AuthTokenPayload;
+    let user: any = null;
 
-    // Verify user is still active and bind req.storeId exclusively from DB record to prevent IDOR
-    const user = await User.findById(decoded.userId)
-      .select('_id name email role storeId isActive')
-      .lean();
+    // 1. Try local JWT verification first (cookie or local HS256 bearer token)
+    let localDecoded: AuthTokenPayload | null = null;
+    try {
+      localDecoded = jwt.verify(token, ENV.jwtSecret, {
+        algorithms: ['HS256']
+      }) as AuthTokenPayload;
+    } catch {
+      localDecoded = null;
+    }
+
+    if (localDecoded?.userId) {
+      user = await User.findById(localDecoded.userId)
+        .select('_id name email role storeId isActive')
+        .lean();
+    } else if (bearerToken) {
+      // 2. Verify Supabase Auth JWT via JWKS getClaims() and map to authoritative DB User/Store
+      const verified = await supabaseAuth.verifySupabaseAccessToken(bearerToken);
+      if (!verified) {
+        res.status(401).json({ success: false, message: 'Invalid or expired session' });
+        return;
+      }
+
+      user = await User.findOne({ supabaseUserId: verified.sub })
+        .select('_id name email role storeId isActive supabaseUserId')
+        .lean();
+
+      if (!user) {
+        // Link existing pre-created staff/owner record matching the verified email (only if unlinked)
+        const byEmail = await User.findOneAndUpdate(
+          {
+            email: verified.email,
+            $or: [{ supabaseUserId: { $exists: false } }, { supabaseUserId: '' }]
+          },
+          { $set: { supabaseUserId: verified.sub } },
+          { new: true }
+        )
+          .select('_id name email role storeId isActive')
+          .lean();
+        user = byEmail;
+      }
+
+      if (!user) {
+        res.status(403).json({
+          success: false,
+          code: 'SHOP_ONBOARDING_REQUIRED',
+          message: 'Complete shop setup to access your ledger'
+        });
+        return;
+      }
+    } else {
+      res.status(401).json({ success: false, message: 'Invalid or expired session' });
+      return;
+    }
+
     if (!user || !user.isActive) {
       res.status(401).json({ success: false, message: 'Session is no longer valid' });
       return;
     }
 
+    // Bind req.storeId and req.user strictly from DB record (never from user_metadata)
     const storeId = user.storeId.toString();
     req.user = {
       userId: user._id.toString(),

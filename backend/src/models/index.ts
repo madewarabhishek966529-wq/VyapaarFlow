@@ -10,9 +10,10 @@ import {
 
 const UserSchema = new Schema(
   {
+    supabaseUserId: { type: String, trim: true },
     name: { type: String, required: true, trim: true },
     email: { type: String, required: true, trim: true, lowercase: true, unique: true, index: true },
-    passwordHash: { type: String, required: true },
+    passwordHash: { type: String, default: '' },
     role: { type: String, enum: USER_ROLES, default: 'OWNER' },
     storeId: { type: Schema.Types.ObjectId, ref: 'Store', required: true, index: true },
     isActive: { type: Boolean, default: true },
@@ -23,6 +24,10 @@ const UserSchema = new Schema(
   { timestamps: true }
 );
 UserSchema.index({ storeId: 1, role: 1 });
+UserSchema.index(
+  { supabaseUserId: 1 },
+  { unique: true, partialFilterExpression: { supabaseUserId: { $type: 'string' } } }
+);
 
 const StoreSchema = new Schema(
   {

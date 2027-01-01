@@ -44,6 +44,13 @@ export const createStaffSchema = z.object({
   role: z.enum(USER_ROLES)
 });
 
+export const supabaseOnboardSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80),
+  shopName: z.string().trim().min(2, 'Shop name must be at least 2 characters').max(120),
+  mobile: z.string().trim().min(7, 'Valid mobile number required').max(20),
+  city: z.string().trim().max(80).optional()
+});
+
 export const storeUpdateSchema = z.object({
   name: z.string().min(2).max(120).optional(),
   ownerName: z.string().min(2).max(80).optional(),

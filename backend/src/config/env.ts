@@ -13,13 +13,19 @@ function requireSecret(name: string, devFallback: string): string {
   return val || devFallback;
 }
 
+const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:3000')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
 export const ENV = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd,
   isTest,
   port: Number(process.env.PORT) || 5000,
   mongodbUri: process.env.MONGODB_URI?.trim() || 'mongodb://localhost:27017/vyapaarflow',
-  frontendUrl: process.env.FRONTEND_URL?.trim() || 'http://localhost:3000',
+  frontendUrl: allowedOrigins[0] || 'http://localhost:3000',
+  allowedOrigins,
   jwtSecret: requireSecret(
     'JWT_SECRET',
     'dev_only_vyapaarflow_access_secret_replace_in_prod_32chars'
@@ -32,6 +38,16 @@ export const ENV = {
   refreshTokenTtl: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
   cookieSecure: process.env.COOKIE_SECURE === 'true' || isProd,
   bcryptRounds: isProd ? 12 : 10,
+  supabaseUrl:
+    process.env.SUPABASE_URL?.trim() ||
+    process.env.VITE_SUPABASE_URL?.trim() ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+    '',
+  supabasePublishableKey:
+    process.env.SUPABASE_PUBLISHABLE_KEY?.trim() ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+    '',
   turnstileSecretKey: process.env.TURNSTILE_SECRET_KEY?.trim() || '',
   sentryDsn: process.env.SENTRY_DSN?.trim() || ''
 };

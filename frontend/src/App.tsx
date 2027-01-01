@@ -1,5 +1,5 @@
-import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import React, { Suspense, lazy, useEffect } from 'react';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { LanguageProvider } from './i18n/LanguageContext';
 import { StoreProvider, useStore } from './context/StoreContext';
@@ -7,6 +7,12 @@ import { DeviceProvider } from './context/DeviceContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { DashboardSkeleton } from './components/Skeletons';
+import {
+  AuthLoadingSplash,
+  OnboardingRoute,
+  ProtectedRoute,
+  PublicOnlyRoute
+} from './components/ProtectedRoute';
 import { AuthPage } from './pages/AuthPage';
 
 const DashboardPage = lazy(() =>
@@ -44,44 +50,103 @@ const queryClient = new QueryClient({
   }
 });
 
-const AppShell: React.FC = () => {
-  const { isAuthenticated, isLoading } = useStore();
+const AuthCallbackPage: React.FC = () => {
+  const { isAuthenticated, isLoading, needsOnboarding } = useStore();
+  const navigate = useNavigate();
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-khata-bg flex items-center justify-center p-6">
-        <div className="flex items-center gap-3 text-sm text-ink-secondary">
-          <div className="w-8 h-8 rounded-lg bg-ochre text-white flex items-center justify-center font-mono text-xs font-medium">
-            VF
-          </div>
-          <span>Opening shop ledger...</span>
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const authError =
+      params.get('error_description') ||
+      hashParams.get('error_description') ||
+      params.get('error') ||
+      hashParams.get('error');
 
-  if (!isAuthenticated) {
-    return <AuthPage />;
-  }
+    if (authError) {
+      navigate('/login', { replace: true, state: { authError } });
+      return;
+    }
+    if (isLoading) return;
 
-  return (
+    if (needsOnboarding) {
+      navigate('/onboarding', { replace: true });
+    } else if (isAuthenticated) {
+      navigate('/dashboard', { replace: true });
+    } else {
+      navigate('/login', { replace: true });
+    }
+  }, [isAuthenticated, isLoading, needsOnboarding, navigate]);
+
+  return <AuthLoadingSplash />;
+};
+
+const ProtectedShell: React.FC = () => (
+  <ProtectedRoute>
     <Layout>
       <Suspense fallback={<DashboardSkeleton />}>
-        <Routes>
-          <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="/billing" element={<BillingPage />} />
-          <Route path="/inventory" element={<InventoryPage />} />
-          <Route path="/udhaar" element={<UdhaarPage />} />
-          <Route path="/suppliers" element={<SuppliersPage />} />
-          <Route path="/galla" element={<GallaPage />} />
-          <Route path="/analytics" element={<AnalyticsPage />} />
-          <Route path="/plans" element={<PlansSettingsPage />} />
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
-        </Routes>
+        <Outlet />
       </Suspense>
     </Layout>
-  );
-};
+  </ProtectedRoute>
+);
+
+const AppRoutes: React.FC = () => (
+  <Routes>
+    {/* Public Auth Routes */}
+    <Route
+      path="/login"
+      element={
+        <PublicOnlyRoute>
+          <AuthPage initialView="login" />
+        </PublicOnlyRoute>
+      }
+    />
+    <Route
+      path="/signup"
+      element={
+        <PublicOnlyRoute>
+          <AuthPage initialView="register" />
+        </PublicOnlyRoute>
+      }
+    />
+    <Route
+      path="/forgot-password"
+      element={
+        <PublicOnlyRoute>
+          <AuthPage initialView="reset" />
+        </PublicOnlyRoute>
+      }
+    />
+    <Route path="/reset-password" element={<AuthPage initialView="update-password" />} />
+    <Route path="/auth/callback" element={<AuthCallbackPage />} />
+
+    {/* First-time Shop Setup for Verified Supabase Users */}
+    <Route
+      path="/onboarding"
+      element={
+        <OnboardingRoute>
+          <AuthPage initialView="onboarding" />
+        </OnboardingRoute>
+      }
+    />
+
+    {/* Protected Application Routes */}
+    <Route element={<ProtectedShell />}>
+      <Route path="/dashboard" element={<DashboardPage />} />
+      <Route path="/billing" element={<BillingPage />} />
+      <Route path="/inventory" element={<InventoryPage />} />
+      <Route path="/udhaar" element={<UdhaarPage />} />
+      <Route path="/suppliers" element={<SuppliersPage />} />
+      <Route path="/galla" element={<GallaPage />} />
+      <Route path="/analytics" element={<AnalyticsPage />} />
+      <Route path="/plans" element={<PlansSettingsPage />} />
+    </Route>
+
+    <Route path="/" element={<Navigate to="/dashboard" replace />} />
+    <Route path="*" element={<Navigate to="/dashboard" replace />} />
+  </Routes>
+);
 
 export const App: React.FC = () => {
   return (
@@ -91,7 +156,7 @@ export const App: React.FC = () => {
           <StoreProvider>
             <DeviceProvider>
               <BrowserRouter>
-                <AppShell />
+                <AppRoutes />
               </BrowserRouter>
             </DeviceProvider>
           </StoreProvider>

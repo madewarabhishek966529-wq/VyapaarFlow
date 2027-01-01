@@ -8,10 +8,12 @@ import {
   loginSchema,
   registerSchema,
   resetPasswordSchema,
+  supabaseOnboardSchema,
   type UserRole
 } from '@vyapaarflow/shared';
 import { ENV } from '../config/env';
 import { Product, Store, User } from '../models';
+import * as supabaseAuth from '../services/supabaseAuth';
 import {
   REFRESH_COOKIE,
   clearAuthCookies,
@@ -125,7 +127,7 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
     const email = payload.email.toLowerCase();
 
     const user = await User.findOne({ email });
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || !user.passwordHash) {
       res.status(401).json({ success: false, message: 'Invalid email or password' });
       return;
     }
@@ -288,6 +290,95 @@ router.post('/reset-password', authRateLimiter, async (req, res, next) => {
 
     clearAuthCookies(res);
     res.json({ success: true, message: 'Password updated. Please sign in with your new password.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Provision or fetch a Store + OWNER User for a verified Supabase Auth identity
+router.post('/supabase/onboard', authRateLimiter, async (req, res, next) => {
+  try {
+    const bearer = req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7).trim()
+      : '';
+    if (!bearer) {
+      res.status(401).json({ success: false, message: 'Supabase access token required' });
+      return;
+    }
+
+    const verified = await supabaseAuth.verifySupabaseAccessToken(bearer);
+    if (!verified) {
+      res.status(401).json({ success: false, message: 'Invalid or expired Supabase session' });
+      return;
+    }
+
+    const existing = await User.findOne({
+      $or: [{ supabaseUserId: verified.sub }, { email: verified.email }]
+    });
+
+    if (existing) {
+      if (!existing.isActive) {
+        res.status(403).json({ success: false, message: 'Account is disabled' });
+        return;
+      }
+      if (!existing.supabaseUserId) {
+        existing.supabaseUserId = verified.sub;
+        await existing.save();
+      }
+      const [store, activeProductsCount] = await Promise.all([
+        Store.findById(existing.storeId).lean(),
+        Product.countDocuments({ storeId: existing.storeId, isActive: true })
+      ]);
+      res.status(200).json({
+        success: true,
+        data: {
+          user: formatUser(existing),
+          store: store ? { ...store, activeProductsCount } : null
+        }
+      });
+      return;
+    }
+
+    const payload = supabaseOnboardSchema.parse(req.body);
+    const store = await Store.create({
+      name: payload.shopName,
+      ownerName: payload.name,
+      mobile: payload.mobile,
+      email: verified.email,
+      city: payload.city || '',
+      state: 'Maharashtra',
+      invoicePrefix: 'VF-',
+      nextInvoiceNumber: 1001,
+      subscription: {
+        planId: 'FREE',
+        cycle: 'MONTHLY',
+        status: 'ACTIVE',
+        activatedAt: new Date(),
+        renewsAt: new Date(Date.now() + 30 * 86400_000),
+        history: []
+      }
+    });
+
+    const user = await User.create({
+      supabaseUserId: verified.sub,
+      name: payload.name,
+      email: verified.email,
+      passwordHash: '',
+      role: 'OWNER',
+      storeId: store._id,
+      isActive: true
+    });
+
+    store.ownerId = user._id;
+    await store.save();
+
+    res.status(201).json({
+      success: true,
+      data: {
+        user: formatUser(user),
+        store: { ...store.toObject(), activeProductsCount: 0 }
+      }
+    });
   } catch (err) {
     next(err);
   }

@@ -72,7 +72,7 @@ pnpm run build
 
 ### CDN, Compression & Caching
 - `frontend/nginx.conf` enables `gzip`, sets `Cache-Control: public, max-age=31536000, immutable` on content-hashed `/assets/*`, and sets `no-cache` on `/index.html`.
-- If deploying behind Cloudflare, Vercel, or CloudFront, their built-in CDN + Brotli compression automatically accelerates `/assets/*` with zero extra paid CDN service needed.
+- If deploying behind Cloudflare or CloudFront, their built-in CDN + Brotli compression automatically accelerates `/assets/*` with zero extra paid CDN service needed.
 - If product photos are introduced in the future, store them in shared object storage (S3 / Cloudflare R2), serve WebP/AVIF, specify explicit dimensions/`aspect-*` to avoid CLS, and apply `loading="lazy"` below the fold.
 
 ### Horizontal Scaling & Redis Assessment

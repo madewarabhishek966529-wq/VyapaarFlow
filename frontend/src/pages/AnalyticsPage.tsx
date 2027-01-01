@@ -42,6 +42,7 @@ export const AnalyticsPage: React.FC = () => {
   const [expensePage, setExpensePage] = useState(1);
   const [addExpenseOpen, setAddExpenseOpen] = useState(false);
   const [deleteTargetExpense, setDeleteTargetExpense] = useState<Expense | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expForm, setExpForm] = useState({
     category: 'Electricity' as ExpenseCategory,
@@ -182,13 +183,29 @@ export const AnalyticsPage: React.FC = () => {
             ))}
           </div>
 
-          <a
-            href={api.csvUrl(`/analytics/export-csv?${rangeQuery}`)}
+          <button
+            type="button"
+            disabled={exportingCsv}
+            onClick={async () => {
+              setErrorMsg(null);
+              setExportingCsv(true);
+              try {
+                const suffix = useCustomRange ? `${fromDate}_to_${toDate}` : `${days}d`;
+                await api.downloadCsv(
+                  `/analytics/export-csv?${rangeQuery}`,
+                  `vyapaarflow-sales-${suffix}.csv`
+                );
+              } catch (err: any) {
+                setErrorMsg(err.message || 'Could not export CSV');
+              } finally {
+                setExportingCsv(false);
+              }
+            }}
             className="btn-secondary h-9 px-3.5 text-xs ml-auto"
           >
             <Download className="w-4 h-4" strokeWidth={1.5} />
-            <span>{t('ana.exportCsv')}</span>
-          </a>
+            <span>{exportingCsv ? 'Exporting...' : t('ana.exportCsv')}</span>
+          </button>
 
           <div className={`flex items-center gap-1.5 ${isPhoneUI ? 'w-full' : ''}`}>
             <input

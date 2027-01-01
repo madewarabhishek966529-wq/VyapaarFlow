@@ -2,6 +2,7 @@ import request from 'supertest';
 import app from '../src/app';
 import { connectDatabase, closeDatabase } from '../src/config/db';
 import { redactSensitive } from '../src/services/logger';
+import * as supabaseAuth from '../src/services/supabaseAuth';
 import { bootstrapTestShop, type TestShopContext } from './testFixtures';
 
 describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite', () => {
@@ -316,5 +317,113 @@ describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite',
     expect(compressedRes.status).toBe(200);
     expect(compressedRes.headers['x-request-id']).toBeTruthy();
     expect(compressedRes.headers['content-encoding']).toBe('gzip');
+  });
+
+  it('verifies Supabase Bearer JWTs, enforces onboarding, preserves tenant isolation, and binds DB RBAC', async () => {
+    const verifySpy = jest.spyOn(supabaseAuth, 'verifySupabaseAccessToken');
+
+    try {
+      // 1. Invalid Supabase Bearer token is rejected with 401
+      verifySpy.mockResolvedValueOnce(null);
+      const invalidRes = await request(app)
+        .get('/api/products')
+        .set('Authorization', 'Bearer invalid-supabase-jwt');
+      expect(invalidRes.status).toBe(401);
+
+      verifySpy.mockResolvedValueOnce(null);
+      const invalidOnboard = await request(app)
+        .post('/api/auth/supabase/onboard')
+        .set('Authorization', 'Bearer invalid-supabase-jwt')
+        .send({ name: 'Test', shopName: 'Shop', mobile: '9822001122' });
+      expect(invalidOnboard.status).toBe(401);
+
+      // 2. Verified Supabase user without a shop receives 403 SHOP_ONBOARDING_REQUIRED
+      const supaIdentity = { sub: '00000000-0000-4000-8000-000000000001', email: 'supaowner@kirana.in' };
+      verifySpy.mockResolvedValue(supaIdentity);
+
+      const preOnboardRes = await request(app)
+        .get('/api/products')
+        .set('Authorization', 'Bearer valid-supabase-jwt');
+      expect(preOnboardRes.status).toBe(403);
+      expect(preOnboardRes.body.code).toBe('SHOP_ONBOARDING_REQUIRED');
+
+      // 3. First-time shop onboarding creates Store + OWNER User
+      const onboardRes = await request(app)
+        .post('/api/auth/supabase/onboard')
+        .set('Authorization', 'Bearer valid-supabase-jwt')
+        .send({
+          name: 'Suresh Kulkarni',
+          shopName: 'Kulkarni General Store',
+          mobile: '9822110099',
+          city: 'Satara'
+        });
+      expect(onboardRes.status).toBe(201);
+      expect(onboardRes.body.data.user.role).toBe('OWNER');
+      expect(onboardRes.body.data.store.name).toBe('Kulkarni General Store');
+
+      // 4. Repeat onboarding call is idempotent and returns existing store
+      const repeatOnboard = await request(app)
+        .post('/api/auth/supabase/onboard')
+        .set('Authorization', 'Bearer valid-supabase-jwt')
+        .send({
+          name: 'Different Name',
+          shopName: 'Different Shop',
+          mobile: '9999999999'
+        });
+      expect(repeatOnboard.status).toBe(200);
+      expect(repeatOnboard.body.data.store._id).toBe(onboardRes.body.data.store._id);
+
+      // 5. Verified Supabase owner accesses own tenant and cannot see or touch Tenant A records
+      const supaMe = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', 'Bearer valid-supabase-jwt');
+      expect(supaMe.status).toBe(200);
+      expect(supaMe.body.data.user.email).toBe('supaowner@kirana.in');
+
+      const supaProds = await request(app)
+        .get('/api/products')
+        .set('Authorization', 'Bearer valid-supabase-jwt');
+      expect(supaProds.status).toBe(200);
+      expect(supaProds.body.data.products.length).toBe(0);
+
+      const tenantAProds = await ctxA.ownerAgent.get('/api/products');
+      const prodAId = tenantAProds.body.data.products[0]._id;
+      const idorRes = await request(app)
+        .put(`/api/products/${prodAId}`)
+        .set('Authorization', 'Bearer valid-supabase-jwt')
+        .send({ sellingPrice: 1 });
+      expect(idorRes.status).toBe(404);
+
+      // 6. Pre-created Cashier staff linked via Supabase keeps DB CASHIER role (never escalated)
+      verifySpy.mockResolvedValue({
+        sub: '00000000-0000-4000-8000-000000000002',
+        email: ctxA.cashierEmail
+      });
+      const staffMe = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', 'Bearer cashier-supabase-jwt');
+      expect(staffMe.status).toBe(200);
+      expect(staffMe.body.data.user.role).toBe('CASHIER');
+      expect(staffMe.body.data.user.storeId).toBe(ctxA.storeId);
+
+      const staffForbidden = await request(app)
+        .post('/api/products')
+        .set('Authorization', 'Bearer cashier-supabase-jwt')
+        .send({
+          name: 'Blocked',
+          sku: 'BLK-1',
+          category: 'General',
+          unit: 'pcs',
+          costPrice: 1,
+          sellingPrice: 2,
+          mrp: 2,
+          gstRate: 0,
+          stock: 1,
+          minStock: 1
+        });
+      expect(staffForbidden.status).toBe(403);
+    } finally {
+      verifySpy.mockRestore();
+    }
   });
 });

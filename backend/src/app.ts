@@ -39,8 +39,8 @@ app.use(
     origin: (origin, cb) => {
       if (
         !origin ||
-        /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin) ||
-        origin === ENV.frontendUrl
+        (!ENV.isProd && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) ||
+        ENV.allowedOrigins.includes(origin)
       ) {
         return cb(null, true);
       }

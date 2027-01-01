@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Lock, Store as StoreIcon, KeyRound, CheckCircle2 } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Lock, Store as StoreIcon, KeyRound, CheckCircle2, LogOut } from 'lucide-react';
 import type { AppLanguage } from '@vyapaarflow/shared';
 import { useStore } from '../context/StoreContext';
 import { useLanguage } from '../i18n/LanguageContext';
 import { api } from '../lib/api';
 
-type AuthView = 'login' | 'register' | 'reset';
+export type AuthView = 'login' | 'register' | 'reset' | 'update-password' | 'onboarding';
 
 const TURNSTILE_SITE_KEY =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_TURNSTILE_SITE_KEY) || '';
@@ -16,13 +17,33 @@ const LANG_OPTIONS: { code: AppLanguage; label: string }[] = [
   { code: 'mr', label: 'मराठी' }
 ];
 
-export const AuthPage: React.FC = () => {
-  const { login, register } = useStore();
-  const { t, language, setLanguage } = useLanguage();
+interface AuthPageProps {
+  initialView?: AuthView;
+}
 
-  const [view, setView] = useState<AuthView>('login');
+export const AuthPage: React.FC<AuthPageProps> = ({ initialView = 'login' }) => {
+  const {
+    login,
+    register,
+    completeOnboarding,
+    requestPasswordReset,
+    updatePassword,
+    logout,
+    isSupabaseAuth,
+    isPasswordRecovery,
+    isAuthenticated,
+    needsOnboarding,
+    pendingEmail
+  } = useStore();
+  const { t, language, setLanguage } = useLanguage();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const [view, setView] = useState<AuthView>(initialView);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    (location.state as { authError?: string } | null)?.authError || null
+  );
   const [notice, setNotice] = useState<string | null>(null);
 
   const [loginForm, setLoginForm] = useState({ email: '', password: '' });
@@ -34,12 +55,26 @@ export const AuthPage: React.FC = () => {
     email: '',
     password: ''
   });
+  const [onboardForm, setOnboardForm] = useState({
+    name: '',
+    shopName: '',
+    mobile: '',
+    city: ''
+  });
   const [resetEmail, setResetEmail] = useState('');
   const [resetToken, setResetToken] = useState('');
   const [resetPassword, setResetPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [resetRequested, setResetRequested] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState('');
   const turnstileRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setView(initialView);
+    setError((location.state as { authError?: string } | null)?.authError || null);
+    setNotice(null);
+    setTurnstileToken('');
+  }, [initialView, location.state]);
 
   // Load Cloudflare Turnstile widget only when a site key is explicitly configured
   useEffect(() => {
@@ -69,11 +104,16 @@ export const AuthPage: React.FC = () => {
     document.head.appendChild(script);
   }, [view]);
 
-  const switchView = (next: AuthView) => {
-    setView(next);
+  const switchView = (next: 'login' | 'register' | 'reset') => {
+    const pathMap: Record<'login' | 'register' | 'reset', string> = {
+      login: '/login',
+      register: '/signup',
+      reset: '/forgot-password'
+    };
     setError(null);
     setNotice(null);
     setTurnstileToken('');
+    navigate(pathMap[next], { state: location.state });
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -96,7 +136,7 @@ export const AuthPage: React.FC = () => {
     setNotice(null);
     setBusy(true);
     try {
-      await register({
+      const result = await register({
         name: regForm.name.trim(),
         shopName: regForm.shopName.trim(),
         mobile: regForm.mobile.trim(),
@@ -105,8 +145,31 @@ export const AuthPage: React.FC = () => {
         password: regForm.password,
         ...(turnstileToken ? { turnstileToken } : {})
       });
+      if (result.requiresEmailConfirmation) {
+        setNotice(t('auth.confirmEmailNotice'));
+      }
     } catch (err: any) {
       setError(err.message || 'Could not create shop account');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOnboarding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      await completeOnboarding({
+        name: onboardForm.name.trim(),
+        shopName: onboardForm.shopName.trim(),
+        mobile: onboardForm.mobile.trim(),
+        city: onboardForm.city.trim()
+      });
+      navigate('/dashboard', { replace: true });
+    } catch (err: any) {
+      setError(err.message || 'Could not finish shop setup');
     } finally {
       setBusy(false);
     }
@@ -118,18 +181,24 @@ export const AuthPage: React.FC = () => {
     setNotice(null);
     setBusy(true);
     try {
-      const res = await api.post(
-        '/auth/forgot-password',
-        {
-          email: resetEmail.trim(),
-          ...(turnstileToken ? { turnstileToken } : {})
-        },
-        { skipAuthRefresh: true }
-      );
-      setResetRequested(true);
-      setNotice(res.message || 'Reset instructions issued');
-      if (res.devResetToken) {
-        setResetToken(res.devResetToken);
+      if (isSupabaseAuth) {
+        await requestPasswordReset(resetEmail.trim());
+        setResetRequested(true);
+        setNotice(t('auth.resetEmailSent'));
+      } else {
+        const res = await api.post(
+          '/auth/forgot-password',
+          {
+            email: resetEmail.trim(),
+            ...(turnstileToken ? { turnstileToken } : {})
+          },
+          { skipAuthRefresh: true }
+        );
+        setResetRequested(true);
+        setNotice(res.message || 'Reset instructions issued');
+        if (res.devResetToken) {
+          setResetToken(res.devResetToken);
+        }
       }
     } catch (err: any) {
       setError(err.message || 'Could not request password reset');
@@ -138,7 +207,7 @@ export const AuthPage: React.FC = () => {
     }
   };
 
-  const handleCompleteReset = async (e: React.FormEvent) => {
+  const handleCompleteLegacyReset = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
@@ -157,7 +226,7 @@ export const AuthPage: React.FC = () => {
       setResetToken('');
       setResetPassword('');
       setLoginForm({ email: resetEmail.trim(), password: '' });
-      setView('login');
+      navigate('/login', { replace: true });
       setNotice(res.message || 'Password updated. Sign in with your new password.');
     } catch (err: any) {
       setError(err.message || 'Could not reset password');
@@ -165,6 +234,52 @@ export const AuthPage: React.FC = () => {
       setBusy(false);
     }
   };
+
+  const handleSupabaseUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (resetPassword !== confirmPassword) {
+      setError('Passwords do not match');
+      return;
+    }
+    setBusy(true);
+    try {
+      await updatePassword(resetPassword);
+      setResetPassword('');
+      setConfirmPassword('');
+      setNotice('Password updated. Opening your shop ledger...');
+      setTimeout(() => navigate('/dashboard', { replace: true }), 900);
+    } catch (err: any) {
+      setError(err.message || 'Could not update password');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const heading =
+    view === 'login'
+      ? t('auth.signInTitle')
+      : view === 'register'
+        ? t('auth.registerTitle')
+        : view === 'onboarding'
+          ? t('auth.onboardingTitle')
+          : view === 'update-password'
+            ? t('auth.updatePasswordTitle')
+            : t('auth.resetTitle');
+
+  const subtitle =
+    view === 'login'
+      ? t('auth.signInSubtitle')
+      : view === 'register'
+        ? t('auth.registerSubtitle')
+        : view === 'onboarding'
+          ? t('auth.onboardingSubtitle')
+          : view === 'update-password'
+            ? t('auth.updatePasswordSubtitle')
+            : isSupabaseAuth
+              ? t('auth.resetSupabaseSubtitle')
+              : t('auth.resetSubtitle');
 
   return (
     <div className="min-h-screen bg-khata-bg text-ink-primary flex flex-col">
@@ -202,50 +317,40 @@ export const AuthPage: React.FC = () => {
       <main className="flex-1 flex items-center justify-center px-4 py-8 sm:py-12">
         <div className="w-full max-w-[440px] space-y-5">
           <div className="space-y-1">
-            <h1 className="text-2xl font-medium tracking-tight text-ink-primary">
-              {view === 'login'
-                ? t('auth.signInTitle')
-                : view === 'register'
-                  ? t('auth.registerTitle')
-                  : t('auth.resetTitle')}
-            </h1>
-            <p className="text-sm text-ink-secondary">
-              {view === 'login'
-                ? t('auth.signInSubtitle')
-                : view === 'register'
-                  ? t('auth.registerSubtitle')
-                  : t('auth.resetSubtitle')}
-            </p>
+            <h1 className="text-2xl font-medium tracking-tight text-ink-primary">{heading}</h1>
+            <p className="text-sm text-ink-secondary">{subtitle}</p>
           </div>
 
           <div className="khata-card border-t-2 border-t-ochre p-5 sm:p-6 space-y-5">
-            {/* Mode Switcher */}
-            <div className="grid grid-cols-2 p-1 rounded-lg bg-khata-raised border border-khata-rule">
-              <button
-                type="button"
-                onClick={() => switchView('login')}
-                className={`h-8 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
-                  view === 'login'
-                    ? 'bg-khata-card text-ink-primary shadow-khata'
-                    : 'text-ink-secondary hover:text-ink-primary'
-                }`}
-              >
-                <Lock className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>{t('auth.signIn')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => switchView('register')}
-                className={`h-8 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
-                  view === 'register'
-                    ? 'bg-khata-card text-ink-primary shadow-khata'
-                    : 'text-ink-secondary hover:text-ink-primary'
-                }`}
-              >
-                <StoreIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>{t('auth.createShop')}</span>
-              </button>
-            </div>
+            {/* Mode Switcher (Sign in vs Create shop) */}
+            {(view === 'login' || view === 'register' || view === 'reset') && (
+              <div className="grid grid-cols-2 p-1 rounded-lg bg-khata-raised border border-khata-rule">
+                <button
+                  type="button"
+                  onClick={() => switchView('login')}
+                  className={`h-8 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    view === 'login'
+                      ? 'bg-khata-card text-ink-primary shadow-khata'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{t('auth.signIn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchView('register')}
+                  className={`h-8 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    view === 'register'
+                      ? 'bg-khata-card text-ink-primary shadow-khata'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  <StoreIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{t('auth.createShop')}</span>
+                </button>
+              </div>
+            )}
 
             {error && (
               <div
@@ -400,9 +505,84 @@ export const AuthPage: React.FC = () => {
               </form>
             )}
 
+            {view === 'onboarding' && (
+              <form onSubmit={handleOnboarding} className="space-y-3.5">
+                {pendingEmail && (
+                  <div className="px-3 py-2 rounded-lg bg-khata-raised border border-khata-rule text-xs text-ink-secondary font-mono truncate">
+                    {pendingEmail}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-ink-secondary mb-1">
+                      {t('auth.ownerName')}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={onboardForm.name}
+                      onChange={(e) => setOnboardForm((f) => ({ ...f, name: e.target.value }))}
+                      className="khata-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-ink-secondary mb-1">
+                      {t('auth.shopName')}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={onboardForm.shopName}
+                      onChange={(e) => setOnboardForm((f) => ({ ...f, shopName: e.target.value }))}
+                      className="khata-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-ink-secondary mb-1">Mobile</label>
+                    <input
+                      type="tel"
+                      required
+                      minLength={8}
+                      value={onboardForm.mobile}
+                      onChange={(e) => setOnboardForm((f) => ({ ...f, mobile: e.target.value }))}
+                      placeholder="10-digit mobile number"
+                      className="khata-input font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-ink-secondary mb-1">City</label>
+                    <input
+                      type="text"
+                      value={onboardForm.city}
+                      onChange={(e) => setOnboardForm((f) => ({ ...f, city: e.target.value }))}
+                      placeholder="City"
+                      className="khata-input"
+                    />
+                  </div>
+                </div>
+
+                <button type="submit" disabled={busy} className="btn-primary w-full h-11">
+                  {busy ? t('auth.creating') : t('auth.completeSetup')}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void logout().then(() => navigate('/login', { replace: true }));
+                  }}
+                  className="btn-ghost w-full h-9 text-xs text-ink-secondary"
+                >
+                  <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{t('auth.signOut')}</span>
+                </button>
+              </form>
+            )}
+
             {view === 'reset' && (
               <div className="space-y-4">
-                {!resetRequested ? (
+                {!resetRequested || isSupabaseAuth ? (
                   <form onSubmit={handleRequestReset} className="space-y-4">
                     <div>
                       <label className="block text-xs text-ink-secondary mb-1">
@@ -419,11 +599,13 @@ export const AuthPage: React.FC = () => {
                     {TURNSTILE_SITE_KEY && <div ref={turnstileRef} className="pt-1" />}
                     <button type="submit" disabled={busy} className="btn-primary w-full h-10">
                       <KeyRound className="w-4 h-4" strokeWidth={1.5} />
-                      <span>{t('auth.sendResetToken')}</span>
+                      <span>
+                        {isSupabaseAuth ? t('auth.sendResetLink') : t('auth.sendResetToken')}
+                      </span>
                     </button>
                   </form>
                 ) : (
-                  <form onSubmit={handleCompleteReset} className="space-y-3.5">
+                  <form onSubmit={handleCompleteLegacyReset} className="space-y-3.5">
                     <div>
                       <label className="block text-xs text-ink-secondary mb-1">
                         {t('auth.resetToken')}
@@ -458,6 +640,63 @@ export const AuthPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => switchView('login')}
+                  className="btn-ghost w-full h-9 text-xs"
+                >
+                  {t('auth.backToSignIn')}
+                </button>
+              </div>
+            )}
+
+            {view === 'update-password' && (
+              <div className="space-y-4">
+                {isSupabaseAuth && (isPasswordRecovery || isAuthenticated || needsOnboarding) ? (
+                  <form onSubmit={handleSupabaseUpdatePassword} className="space-y-3.5">
+                    <div>
+                      <label className="block text-xs text-ink-secondary mb-1">
+                        {t('auth.newPassword')}
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={resetPassword}
+                        onChange={(e) => setResetPassword(e.target.value)}
+                        className="khata-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-ink-secondary mb-1">
+                        {t('auth.confirmPassword')}
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        className="khata-input"
+                      />
+                    </div>
+                    <button type="submit" disabled={busy} className="btn-primary w-full h-10">
+                      {t('auth.updatePassword')}
+                    </button>
+                  </form>
+                ) : (
+                  <div className="space-y-3 text-xs text-ink-secondary">
+                    <p>{t('auth.resetLinkExpired')}</p>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/forgot-password', { replace: true })}
+                      className="btn-primary w-full h-10"
+                    >
+                      {t('auth.sendResetLink')}
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => navigate('/login', { replace: true })}
                   className="btn-ghost w-full h-9 text-xs"
                 >
                   {t('auth.backToSignIn')}
