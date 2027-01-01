@@ -148,7 +148,7 @@ export const PlansSettingsPage: React.FC = () => {
     }
   };
 
-  const currentPlanId = subData?.current?.planId || store?.subscription?.planId || 'PRO';
+  const currentPlanId = subData?.current?.planId || store?.subscription?.planId || 'FREE';
   const activeCount = subData?.usage?.activeProducts ?? 0;
   const limit = subData?.usage?.productLimit ?? -1;
 
@@ -233,7 +233,7 @@ export const PlansSettingsPage: React.FC = () => {
               <div className="text-xs text-ink-secondary">{t('plan.currentPlan')}</div>
               <div className="mt-1 flex items-center gap-2.5">
                 <span className="text-xl font-medium text-ink-primary">
-                  {subData?.currentPlanDef?.name || 'Vyapaar Pro'}
+                  {subData?.currentPlanDef?.name || 'Starter'}
                 </span>
                 <span className="px-2 py-0.5 rounded bg-forest-soft text-forest text-xs font-medium shrink-0">
                   {t('plan.activeBadge')}

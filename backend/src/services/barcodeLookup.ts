@@ -18,126 +18,11 @@ export interface BarcodeLookupSuggestion {
 
 export interface BarcodeLookupResult {
   foundInShop: boolean;
-  source: 'shop' | 'qr' | 'openfoodfacts' | 'indian_catalog' | 'manual';
+  source: 'shop' | 'qr' | 'openfoodfacts' | 'manual';
   sourceLabel: string;
   product?: any;
   suggestion: BarcodeLookupSuggestion;
 }
-
-// Built-in offline fallback catalog of common GS1 India (890...) retail products
-const INDIAN_890_CATALOG: Record<
-  string,
-  Omit<BarcodeLookupSuggestion, 'barcode' | 'sku' | 'stock' | 'minStock'>
-> = {
-  '8901063162211': {
-    name: 'Britannia Good Day Butter Cookies 200g',
-    category: 'Snacks & Beverages',
-    unit: 'pkt',
-    costPrice: 34,
-    sellingPrice: 38,
-    mrp: 40,
-    gstRate: 18
-  },
-  '8901491101837': {
-    name: "Lay's India's Magic Masala Chips 50g",
-    category: 'Snacks & Beverages',
-    unit: 'pkt',
-    costPrice: 17,
-    sellingPrice: 20,
-    mrp: 20,
-    gstRate: 12
-  },
-  '8901030704222': {
-    name: 'Brooke Bond Red Label Tea 500g',
-    category: 'Snacks & Beverages',
-    unit: 'pkt',
-    costPrice: 235,
-    sellingPrice: 265,
-    mrp: 280,
-    gstRate: 5
-  },
-  '8901396315001': {
-    name: 'Dettol Original Germ Protection Soap 125g',
-    category: 'Personal Care',
-    unit: 'pcs',
-    costPrice: 48,
-    sellingPrice: 56,
-    mrp: 60,
-    gstRate: 18
-  },
-  '8901030865428': {
-    name: 'Vim Dishwash Gel Lemon 500ml',
-    category: 'Household & Cleaning',
-    unit: 'pcs',
-    costPrice: 92,
-    sellingPrice: 108,
-    mrp: 115,
-    gstRate: 18
-  },
-  '8901262150118': {
-    name: 'Amul Taaza Toned Milk 1L',
-    category: 'Dairy & Bakery',
-    unit: 'pkt',
-    costPrice: 66,
-    sellingPrice: 72,
-    mrp: 74,
-    gstRate: 0
-  },
-  '8901719110016': {
-    name: 'Parle Monaco Salted Biscuits 200g',
-    category: 'Snacks & Beverages',
-    unit: 'pkt',
-    costPrice: 30,
-    sellingPrice: 35,
-    mrp: 35,
-    gstRate: 18
-  },
-  '8901233010127': {
-    name: 'Cadbury Dairy Milk Chocolate 50g',
-    category: 'Snacks & Beverages',
-    unit: 'pcs',
-    costPrice: 38,
-    sellingPrice: 45,
-    mrp: 45,
-    gstRate: 18
-  },
-  '8901058000290': {
-    name: 'Nescafe Classic Instant Coffee 100g',
-    category: 'Snacks & Beverages',
-    unit: 'box',
-    costPrice: 295,
-    sellingPrice: 340,
-    mrp: 360,
-    gstRate: 18
-  },
-  '8901396101017': {
-    name: 'Harpic Powerplus Toilet Cleaner 500ml',
-    category: 'Household & Cleaning',
-    unit: 'pcs',
-    costPrice: 88,
-    sellingPrice: 102,
-    mrp: 109,
-    gstRate: 18
-  },
-  '8902080100018': {
-    name: 'Bisleri Mineral Water 1L',
-    category: 'Snacks & Beverages',
-    unit: 'pcs',
-    costPrice: 14,
-    sellingPrice: 20,
-    mrp: 20,
-    gstRate: 18
-  },
-  '8901491103046': {
-    name: 'Kurkure Masala Munch 75g',
-    category: 'Snacks & Beverages',
-    unit: 'pkt',
-    costPrice: 17,
-    sellingPrice: 20,
-    mrp: 20,
-    gstRate: 12
-  }
-};
 
 // Bounded TTL cache for public non-private barcode metadata + lightweight circuit breaker
 const MAX_CACHE_SIZE = 500;
@@ -374,22 +259,6 @@ export async function lookupExternalBarcode(rawCode: string): Promise<BarcodeLoo
       source: 'qr',
       sourceLabel: 'Auto-filled from QR code',
       suggestion: qrSuggestion
-    };
-  }
-
-  const localIndian = INDIAN_890_CATALOG[code];
-  if (localIndian) {
-    return {
-      foundInShop: false,
-      source: 'indian_catalog',
-      sourceLabel: 'Auto-filled from GS1 India (890) catalog',
-      suggestion: {
-        barcode: code,
-        sku: makeSku(localIndian.name, code),
-        ...localIndian,
-        stock: 10,
-        minStock: 5
-      }
     };
   }
 

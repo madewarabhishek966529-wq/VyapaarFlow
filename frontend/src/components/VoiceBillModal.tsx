@@ -21,29 +21,6 @@ import { Modal } from './Modal';
 
 type SpeechLang = 'en-IN' | 'hi-IN' | 'mr-IN';
 
-const SAMPLE_COMMANDS: { label: string; lang: SpeechLang; text: string }[] = [
-  {
-    label: 'Hinglish + Udhaar',
-    lang: 'hi-IN',
-    text: '2 packet maggi, 1 kilo namak aur aadha butter Amit ke udhaar mein daal do'
-  },
-  {
-    label: 'Marathi',
-    lang: 'mr-IN',
-    text: 'दोन तांदूळ आणि एक तेल UPI वर करा'
-  },
-  {
-    label: 'Hindi',
-    lang: 'hi-IN',
-    text: 'एक आटा, दो चाय पत्ती और एक सर्फ नकद'
-  },
-  {
-    label: 'With New Item',
-    lang: 'en-IN',
-    text: '2 maggi and 1 kilo sugar cash'
-  }
-];
-
 function generateQuickSku(name: string): string {
   const letters = name
     .replace(/[^a-zA-Z0-9]/g, '')
@@ -363,25 +340,6 @@ export const VoiceBillModal: React.FC = () => {
             placeholder={t('voice.placeholder')}
             className="w-full p-3 rounded-xl bg-khata-raised/60 border border-khata-rule-strong text-sm text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-ochre focus:ring-2 focus:ring-ochre/20"
           />
-        </div>
-
-        {/* 1-Tap Try Examples */}
-        <div className="flex flex-wrap gap-1.5">
-          {SAMPLE_COMMANDS.map((sample) => (
-            <button
-              key={sample.label}
-              type="button"
-              onClick={() => {
-                setSpeechLang(sample.lang);
-                setTranscript(sample.text);
-                setQtyOverrides({});
-                setResolvedRawTexts([]);
-              }}
-              className="h-7 px-2.5 rounded-md bg-khata-raised hover:bg-khata-hover text-xs text-ink-secondary transition-colors"
-            >
-              {sample.label}
-            </button>
-          ))}
         </div>
 
         {/* Live Parsed Bill Preview */}

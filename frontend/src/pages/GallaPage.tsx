@@ -34,7 +34,7 @@ export const GallaPage: React.FC = () => {
   const { canManage } = useStore();
   const queryClient = useQueryClient();
 
-  const [openingCash, setOpeningCash] = useState<number>(2000);
+  const [openingCash, setOpeningCash] = useState<number>(0);
   const [denoms, setDenoms] = useState<GallaDenominations>(emptyDenoms);
   const [note, setNote] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);

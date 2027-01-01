@@ -1,25 +1,17 @@
 import request from 'supertest';
 import app from '../src/app';
 import { connectDatabase, closeDatabase } from '../src/config/db';
-import { ensureSeededStore } from '../src/services/seed';
 import { redactSensitive } from '../src/services/logger';
+import { bootstrapTestShop, type TestShopContext } from './testFixtures';
 
 describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite', () => {
-  const ownerA = request.agent(app);
-  const cashierA = request.agent(app);
+  let ctxA: TestShopContext;
   const managerA = request.agent(app);
   const tenantB = request.agent(app);
 
   beforeAll(async () => {
     await connectDatabase();
-    await ensureSeededStore();
-
-    const [ownerLogin, cashierLogin] = await Promise.all([
-      ownerA.post('/api/auth/login').send({ email: 'ramesh@ganeshkirana.in', password: 'Demo@1234' }),
-      cashierA.post('/api/auth/login').send({ email: 'staff@ganeshkirana.in', password: 'Staff@1234' })
-    ]);
-    expect(ownerLogin.status).toBe(200);
-    expect(cashierLogin.status).toBe(200);
+    ctxA = await bootstrapTestShop('sec');
   });
 
   afterAll(async () => {
@@ -156,32 +148,32 @@ describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite',
 
   it('enforces OWNER, MANAGER, and CASHIER RBAC boundaries across sensitive mutations', async () => {
     // Owner creates a Manager account
-    const createMgr = await ownerA.post('/api/auth/staff').send({
+    const createMgr = await ctxA.ownerAgent.post('/api/auth/staff').send({
       name: 'Neha Joshi',
-      email: 'manager@ganeshkirana.in',
+      email: 'manager@testshop.local',
       password: 'Manager@1234',
       role: 'MANAGER'
     });
     expect(createMgr.status).toBe(201);
 
-    const staffList = await ownerA.get('/api/auth/staff');
+    const staffList = await ctxA.ownerAgent.get('/api/auth/staff');
     expect(staffList.status).toBe(200);
     expect(staffList.body.data.length).toBe(3);
 
     const mgrLogin = await managerA
       .post('/api/auth/login')
-      .send({ email: 'manager@ganeshkirana.in', password: 'Manager@1234' });
+      .send({ email: 'manager@testshop.local', password: 'Manager@1234' });
     expect(mgrLogin.status).toBe(200);
 
-    const prodRes = await ownerA.get('/api/products');
+    const prodRes = await ctxA.ownerAgent.get('/api/products');
     const firstProd = prodRes.body.data.products[0];
-    const salesRes = await ownerA.get('/api/sales');
+    const salesRes = await ctxA.ownerAgent.get('/api/sales');
     const firstSale = salesRes.body.data[0];
-    const expRes = await ownerA.get('/api/expenses');
+    const expRes = await ctxA.ownerAgent.get('/api/expenses');
     const firstExp = expRes.body.data.expenses[0];
 
     // Cashier CAN bill at counter
-    const cashierBill = await cashierA.post('/api/sales').send({
+    const cashierBill = await ctxA.cashierAgent.post('/api/sales').send({
       items: [{ productId: firstProd._id, quantity: 1 }],
       paymentMode: 'CASH'
     });
@@ -189,16 +181,16 @@ describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite',
 
     // Cashier CANNOT mutate catalog, return bills, change store/plans, close galla, delete expenses, or manage staff
     const cashierForbidden = await Promise.all([
-      cashierA.post('/api/products').send({ name: 'X', sku: 'X-1', category: 'General', unit: 'pcs', costPrice: 1, sellingPrice: 2, mrp: 2, gstRate: 0, stock: 1, minStock: 1 }),
-      cashierA.put(`/api/products/${firstProd._id}`).send({ sellingPrice: 999 }),
-      cashierA.delete(`/api/products/${firstProd._id}`),
-      cashierA.post(`/api/products/${firstProd._id}/adjust`).send({ type: 'ADJUST_IN', quantity: 5 }),
-      cashierA.post(`/api/sales/${firstSale._id}/return`),
-      cashierA.put('/api/store').send({ name: 'Hacked Shop' }),
-      cashierA.post('/api/subscriptions/activate').send({ planId: 'BUSINESS', cycle: 'MONTHLY' }),
-      cashierA.delete(`/api/expenses/${firstExp._id}`),
-      cashierA.post('/api/galla/close').send({ openingCash: 100, denominations: { n500: 1, n200: 0, n100: 0, n50: 0, n20: 0, n10: 0, coins: 0 } }),
-      cashierA.get('/api/auth/staff')
+      ctxA.cashierAgent.post('/api/products').send({ name: 'X', sku: 'X-1', category: 'General', unit: 'pcs', costPrice: 1, sellingPrice: 2, mrp: 2, gstRate: 0, stock: 1, minStock: 1 }),
+      ctxA.cashierAgent.put(`/api/products/${firstProd._id}`).send({ sellingPrice: 999 }),
+      ctxA.cashierAgent.delete(`/api/products/${firstProd._id}`),
+      ctxA.cashierAgent.post(`/api/products/${firstProd._id}/adjust`).send({ type: 'ADJUST_IN', quantity: 5 }),
+      ctxA.cashierAgent.post(`/api/sales/${firstSale._id}/return`),
+      ctxA.cashierAgent.put('/api/store').send({ name: 'Hacked Shop' }),
+      ctxA.cashierAgent.post('/api/subscriptions/activate').send({ planId: 'BUSINESS', cycle: 'MONTHLY' }),
+      ctxA.cashierAgent.delete(`/api/expenses/${firstExp._id}`),
+      ctxA.cashierAgent.post('/api/galla/close').send({ openingCash: 100, denominations: { n500: 1, n200: 0, n100: 0, n50: 0, n20: 0, n10: 0, coins: 0 } }),
+      ctxA.cashierAgent.get('/api/auth/staff')
     ]);
     for (const res of cashierForbidden) {
       expect(res.status).toBe(403);
@@ -220,11 +212,11 @@ describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite',
 
   it('prevents cross-tenant IDOR across products, sales, customers, suppliers, and expenses', async () => {
     const [prodsA, salesA, custsA, supsA, expsA] = await Promise.all([
-      ownerA.get('/api/products'),
-      ownerA.get('/api/sales'),
-      ownerA.get('/api/customers'),
-      ownerA.get('/api/suppliers'),
-      ownerA.get('/api/expenses')
+      ctxA.ownerAgent.get('/api/products'),
+      ctxA.ownerAgent.get('/api/sales'),
+      ctxA.ownerAgent.get('/api/customers'),
+      ctxA.ownerAgent.get('/api/suppliers'),
+      ctxA.ownerAgent.get('/api/expenses')
     ]);
 
     const prodA = prodsA.body.data.products[0];
@@ -275,11 +267,11 @@ describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite',
 
     // Invalid ObjectIds & dates & oversized barcode
     const [badId1, badId2, badDate, invertedDate, hugeBarcode] = await Promise.all([
-      ownerA.get('/api/sales/not-a-valid-id/receipt'),
-      ownerA.get('/api/customers/not-a-valid-id/ledger'),
-      ownerA.get('/api/analytics/overview?from=invalid-date'),
-      ownerA.get('/api/analytics/overview?from=2026-06-10&to=2026-06-01'),
-      ownerA.get(`/api/products/lookup-external/${'8'.repeat(600)}`)
+      ctxA.ownerAgent.get('/api/sales/not-a-valid-id/receipt'),
+      ctxA.ownerAgent.get('/api/customers/not-a-valid-id/ledger'),
+      ctxA.ownerAgent.get('/api/analytics/overview?from=invalid-date'),
+      ctxA.ownerAgent.get('/api/analytics/overview?from=2026-06-10&to=2026-06-01'),
+      ctxA.ownerAgent.get(`/api/products/lookup-external/${'8'.repeat(600)}`)
     ]);
     expect(badId1.status).toBe(400);
     expect(badId2.status).toBe(400);
@@ -293,7 +285,7 @@ describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite',
       const res = await request(app)
         .post('/api/auth/login')
         .set('x-test-rate-limit', '1')
-        .send({ email: 'ramesh@ganeshkirana.in', password: 'WrongPassword1' });
+        .send({ email: ctxA.ownerEmail, password: 'WrongPassword1' });
       if (res.status === 429) {
         saw429 = true;
         expect(res.body.message).toMatch(/too many/i);
@@ -305,20 +297,20 @@ describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite',
 
   it('redacts sensitive secrets from structured logs, attaches X-Request-Id, and compresses JSON payloads', async () => {
     const redacted = redactSensitive({
-      email: 'ramesh@ganeshkirana.in',
+      email: ctxA.ownerEmail,
       password: 'plain-password',
       nested: { refreshToken: 'abc', authorization: 'Bearer xyz', cookie: 'vf_access=1' },
       note: 'safe'
     }) as any;
 
-    expect(redacted.email).toBe('ramesh@ganeshkirana.in');
+    expect(redacted.email).toBe(ctxA.ownerEmail);
     expect(redacted.note).toBe('safe');
     expect(redacted.password).toBe('[REDACTED]');
     expect(redacted.nested.refreshToken).toBe('[REDACTED]');
     expect(redacted.nested.authorization).toBe('[REDACTED]');
     expect(redacted.nested.cookie).toBe('[REDACTED]');
 
-    const compressedRes = await ownerA
+    const compressedRes = await ctxA.ownerAgent
       .get('/api/products')
       .set('Accept-Encoding', 'gzip');
     expect(compressedRes.status).toBe(200);

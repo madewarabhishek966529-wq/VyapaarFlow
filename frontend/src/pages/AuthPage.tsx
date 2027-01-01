@@ -276,7 +276,7 @@ export const AuthPage: React.FC = () => {
                     required
                     value={loginForm.email}
                     onChange={(e) => setLoginForm((f) => ({ ...f, email: e.target.value }))}
-                    placeholder="ramesh@ganeshkirana.in"
+                    placeholder="owner@yourshop.in"
                     className="khata-input"
                   />
                 </div>
@@ -312,39 +312,6 @@ export const AuthPage: React.FC = () => {
                 <button type="submit" disabled={busy} className="btn-primary w-full h-11">
                   {busy ? t('auth.signingIn') : t('auth.signIn')}
                 </button>
-
-                {/* Demo Accounts Helper for Local Evaluation & RBAC Testing */}
-                <div className="pt-4 border-t border-khata-rule space-y-2">
-                  <div className="text-[11px] text-ink-muted">{t('auth.demoQuickFill')}</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLoginForm({
-                          email: 'ramesh@ganeshkirana.in',
-                          password: 'Demo@1234'
-                        })
-                      }
-                      className="btn-secondary h-9 px-3 text-xs justify-between"
-                    >
-                      <span>Owner demo</span>
-                      <span className="font-mono text-[10px] text-ochre-dark">OWNER</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLoginForm({
-                          email: 'staff@ganeshkirana.in',
-                          password: 'Staff@1234'
-                        })
-                      }
-                      className="btn-secondary h-9 px-3 text-xs justify-between"
-                    >
-                      <span>Cashier demo</span>
-                      <span className="font-mono text-[10px] text-ink-muted">CASHIER</span>
-                    </button>
-                  </div>
-                </div>
               </form>
             )}
 
@@ -385,7 +352,7 @@ export const AuthPage: React.FC = () => {
                       minLength={8}
                       value={regForm.mobile}
                       onChange={(e) => setRegForm((f) => ({ ...f, mobile: e.target.value }))}
-                      placeholder="9822011223"
+                      placeholder="10-digit mobile number"
                       className="khata-input font-mono"
                     />
                   </div>
@@ -395,7 +362,7 @@ export const AuthPage: React.FC = () => {
                       type="text"
                       value={regForm.city}
                       onChange={(e) => setRegForm((f) => ({ ...f, city: e.target.value }))}
-                      placeholder="Pune"
+                      placeholder="City"
                       className="khata-input"
                     />
                   </div>

@@ -36,10 +36,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { useDevice } from '../context/DeviceContext';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
-import {
-  BarcodeScannerModal,
-  INDIAN_AUTOFILL_SAMPLES
-} from '../components/BarcodeScannerModal';
+import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { Modal } from '../components/Modal';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -1453,13 +1450,6 @@ export const BillingPage: React.FC = () => {
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onDetected={handleBarcodeDetected}
-        quickSamples={[
-          ...products
-            .filter((p) => p.barcode && p.stock > 0)
-            .slice(0, 2)
-            .map((p) => ({ name: p.name, barcode: p.barcode!, tag: 'In shop' })),
-          ...INDIAN_AUTOFILL_SAMPLES.slice(0, 3)
-        ]}
       />
 
       {/* Auto-Filled New Product Modal when scanning an unknown barcode at the counter */}

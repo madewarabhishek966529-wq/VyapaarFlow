@@ -1,23 +1,19 @@
 import request from 'supertest';
 import app from '../src/app';
 import { connectDatabase, closeDatabase } from '../src/config/db';
-import { ensureSeededStore } from '../src/services/seed';
 import {
   fetchOpenFoodFacts,
   getBarcodeCircuitState,
   resetBarcodeLookupState
 } from '../src/services/barcodeLookup';
+import { bootstrapTestShop, type TestShopContext } from './testFixtures';
 
 describe('Concurrency, Idempotency, Quotas & External Reliability Suite', () => {
-  const ownerAgent = request.agent(app);
+  let ctx: TestShopContext;
 
   beforeAll(async () => {
     await connectDatabase();
-    await ensureSeededStore();
-    const loginRes = await ownerAgent
-      .post('/api/auth/login')
-      .send({ email: 'ramesh@ganeshkirana.in', password: 'Demo@1234' });
-    expect(loginRes.status).toBe(200);
+    ctx = await bootstrapTestShop('conc');
   });
 
   afterAll(async () => {
@@ -25,7 +21,7 @@ describe('Concurrency, Idempotency, Quotas & External Reliability Suite', () => 
   });
 
   it('deduplicates concurrent checkout submissions with the same idempotencyKey and deducts stock only once', async () => {
-    const prodRes = await ownerAgent.get('/api/products');
+    const prodRes = await ctx.ownerAgent.get('/api/products');
     const salt = prodRes.body.data.products.find((p: any) => p.sku === 'SLT-1K');
     const beforeStock = salt.stock;
 
@@ -36,30 +32,30 @@ describe('Concurrency, Idempotency, Quotas & External Reliability Suite', () => 
     };
 
     const responses = await Promise.all([
-      ownerAgent.post('/api/sales').send(payload),
-      ownerAgent.post('/api/sales').send(payload),
-      ownerAgent.post('/api/sales').send(payload)
+      ctx.ownerAgent.post('/api/sales').send(payload),
+      ctx.ownerAgent.post('/api/sales').send(payload),
+      ctx.ownerAgent.post('/api/sales').send(payload)
     ]);
 
     const invoiceNumbers = new Set(responses.map((r) => r.body.data?.sale?.invoiceNumber));
     expect(responses.every((r) => r.status === 200 || r.status === 201)).toBe(true);
     expect(invoiceNumbers.size).toBe(1);
 
-    const afterSalt = await ownerAgent.get(`/api/products/barcode/${salt.sku}`);
+    const afterSalt = await ctx.ownerAgent.get(`/api/products/barcode/${salt.sku}`);
     expect(afterSalt.body.data.stock).toBe(beforeStock - 3);
   });
 
   it('prevents double stock restoration and double udhaar reversal on concurrent bill returns', async () => {
     const [prodRes, custRes] = await Promise.all([
-      ownerAgent.get('/api/products'),
-      ownerAgent.get('/api/customers')
+      ctx.ownerAgent.get('/api/products'),
+      ctx.ownerAgent.get('/api/customers')
     ]);
     const maggi = prodRes.body.data.products.find((p: any) => p.sku === 'MAG-280');
     const customer = custRes.body.data[0];
     const startStock = maggi.stock;
     const startUdhaar = customer.udhaarBalance;
 
-    const saleRes = await ownerAgent.post('/api/sales').send({
+    const saleRes = await ctx.ownerAgent.post('/api/sales').send({
       items: [{ productId: maggi._id, quantity: 4 }],
       paymentMode: 'UDHAAR',
       customerId: customer._id
@@ -68,16 +64,16 @@ describe('Concurrency, Idempotency, Quotas & External Reliability Suite', () => 
     const saleId = saleRes.body.data.sale._id;
 
     const [ret1, ret2] = await Promise.all([
-      ownerAgent.post(`/api/sales/${saleId}/return`),
-      ownerAgent.post(`/api/sales/${saleId}/return`)
+      ctx.ownerAgent.post(`/api/sales/${saleId}/return`),
+      ctx.ownerAgent.post(`/api/sales/${saleId}/return`)
     ]);
 
     const statuses = [ret1.status, ret2.status].sort();
     expect(statuses).toEqual([200, 400]);
 
     const [afterMaggi, afterLedger] = await Promise.all([
-      ownerAgent.get(`/api/products/barcode/${maggi.sku}`),
-      ownerAgent.get(`/api/customers/${customer._id}/ledger`)
+      ctx.ownerAgent.get(`/api/products/barcode/${maggi.sku}`),
+      ctx.ownerAgent.get(`/api/customers/${customer._id}/ledger`)
     ]);
     expect(afterMaggi.body.data.stock).toBe(startStock);
     expect(afterLedger.body.data.customer.udhaarBalance).toBe(startUdhaar);
@@ -85,32 +81,32 @@ describe('Concurrency, Idempotency, Quotas & External Reliability Suite', () => 
 
   it('prevents concurrent Udhaar and Supplier payment overdrafts atomically', async () => {
     // Customer with ₹500 balance receiving two concurrent ₹400 payments
-    const cust = await ownerAgent.post('/api/customers').send({
+    const cust = await ctx.ownerAgent.post('/api/customers').send({
       name: 'Race Test Customer',
       mobile: '9800112233',
       creditLimit: 5000
     });
     const custId = cust.body.data._id;
-    await ownerAgent.post('/api/udhaar/credit').send({ customerId: custId, amount: 500 });
+    await ctx.ownerAgent.post('/api/udhaar/credit').send({ customerId: custId, amount: 500 });
 
     const [p1, p2] = await Promise.all([
-      ownerAgent.post('/api/udhaar/payment').send({ customerId: custId, amount: 400, paymentMode: 'CASH' }),
-      ownerAgent.post('/api/udhaar/payment').send({ customerId: custId, amount: 400, paymentMode: 'CASH' })
+      ctx.ownerAgent.post('/api/udhaar/payment').send({ customerId: custId, amount: 400, paymentMode: 'CASH' }),
+      ctx.ownerAgent.post('/api/udhaar/payment').send({ customerId: custId, amount: 400, paymentMode: 'CASH' })
     ]);
     expect([p1.status, p2.status].sort()).toEqual([201, 400]);
 
-    const finalCust = await ownerAgent.get(`/api/customers/${custId}/ledger`);
+    const finalCust = await ctx.ownerAgent.get(`/api/customers/${custId}/ledger`);
     expect(finalCust.body.data.customer.udhaarBalance).toBe(100);
 
     // Supplier with ₹600 payable receiving two concurrent ₹500 payments
-    const sup = await ownerAgent.post('/api/suppliers').send({
+    const sup = await ctx.ownerAgent.post('/api/suppliers').send({
       name: 'Race Test Supplier',
       mobile: '9800998877'
     });
     const supId = sup.body.data._id;
-    const prodRes = await ownerAgent.get('/api/products');
+    const prodRes = await ctx.ownerAgent.get('/api/products');
     const prod = prodRes.body.data.products[0];
-    await ownerAgent.post(`/api/suppliers/${supId}/purchase`).send({
+    await ctx.ownerAgent.post(`/api/suppliers/${supId}/purchase`).send({
       invoiceNo: 'PO-RACE-1',
       items: [{ productId: prod._id, quantity: 1, purchasePrice: 600 }],
       paidAmount: 0,
@@ -118,22 +114,22 @@ describe('Concurrency, Idempotency, Quotas & External Reliability Suite', () => 
     });
 
     const [sp1, sp2] = await Promise.all([
-      ownerAgent.post(`/api/suppliers/${supId}/payment`).send({ amount: 500, paymentMode: 'UPI' }),
-      ownerAgent.post(`/api/suppliers/${supId}/payment`).send({ amount: 500, paymentMode: 'UPI' })
+      ctx.ownerAgent.post(`/api/suppliers/${supId}/payment`).send({ amount: 500, paymentMode: 'UPI' }),
+      ctx.ownerAgent.post(`/api/suppliers/${supId}/payment`).send({ amount: 500, paymentMode: 'UPI' })
     ]);
     expect([sp1.status, sp2.status].sort()).toEqual([201, 400]);
 
-    const finalSup = await ownerAgent.get(`/api/suppliers/${supId}/transactions`);
+    const finalSup = await ctx.ownerAgent.get(`/api/suppliers/${supId}/transactions`);
     expect(finalSup.body.data.supplier.payableBalance).toBe(100);
   });
 
   it('rolls back earlier line stock cleanly when a later line in a multi-item bill lacks inventory', async () => {
-    const prodRes = await ownerAgent.get('/api/products');
+    const prodRes = await ctx.ownerAgent.get('/api/products');
     const oil = prodRes.body.data.products.find((p: any) => p.sku === 'OIL-1L');
     const ghee = prodRes.body.data.products.find((p: any) => p.sku === 'GHE-1L');
     const startOilStock = oil.stock;
 
-    const failedSale = await ownerAgent.post('/api/sales').send({
+    const failedSale = await ctx.ownerAgent.post('/api/sales').send({
       items: [
         { productId: oil._id, quantity: 2 },
         { productId: ghee._id, quantity: 999 }
@@ -142,7 +138,7 @@ describe('Concurrency, Idempotency, Quotas & External Reliability Suite', () => 
     });
     expect(failedSale.status).toBe(400);
 
-    const oilAfter = await ownerAgent.get(`/api/products/barcode/${oil.sku}`);
+    const oilAfter = await ctx.ownerAgent.get(`/api/products/barcode/${oil.sku}`);
     expect(oilAfter.body.data.stock).toBe(startOilStock);
   });
 

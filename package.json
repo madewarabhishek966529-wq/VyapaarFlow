@@ -17,7 +17,6 @@
     "build": "pnpm --filter @vyapaarflow/shared build && pnpm --filter @vyapaarflow/backend build && pnpm --filter @vyapaarflow/frontend build",
     "typecheck": "pnpm --filter @vyapaarflow/shared build && pnpm --filter @vyapaarflow/backend build && pnpm --filter @vyapaarflow/frontend exec tsc --noEmit",
     "test": "pnpm --filter @vyapaarflow/backend test",
-    "test:backend": "pnpm --filter @vyapaarflow/backend test",
-    "seed": "pnpm --filter @vyapaarflow/backend seed"
+    "test:backend": "pnpm --filter @vyapaarflow/backend test"
   }
 }

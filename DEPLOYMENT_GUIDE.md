@@ -42,10 +42,7 @@ pnpm run dev
 - Frontend: http://localhost:3000 (Vite proxies `/api` to `:5000` on same origin so `SameSite=Lax` cookies work locally)
 - Backend API: http://localhost:5000
 - Health check: http://localhost:5000/api/health
-- Demo seeded accounts (non-production only, auto-created on empty DB):
-  - **Owner:** `ramesh@ganeshkirana.in` / `Demo@1234`
-  - **Cashier:** `staff@ganeshkirana.in` / `Staff@1234`
-- Manual non-destructive seed CLI: `pnpm run seed`
+- The database starts completely empty with no seeded demo accounts or sample records — open http://localhost:3000 and click **Create shop** to register your first store owner account.
 
 ---
 

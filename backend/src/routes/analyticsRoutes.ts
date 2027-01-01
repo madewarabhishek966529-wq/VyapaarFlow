@@ -589,7 +589,7 @@ router.get('/galla/today', async (req, res, next) => {
       GallaClosing.find({ storeId: req.storeId }).sort({ createdAt: -1 }).limit(15).lean()
     ]);
 
-    const suggestedOpeningCash = history[0]?.countedCash ?? 2000;
+    const suggestedOpeningCash = history[0]?.countedCash ?? 0;
     res.json({
       success: true,
       data: {

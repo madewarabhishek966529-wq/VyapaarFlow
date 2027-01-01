@@ -425,9 +425,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             {store?.name || 'VyapaarFlow Store'}
           </div>
           <div className="mt-1 flex items-center justify-between text-[12px] text-ink-muted">
-            <span className="truncate">{store?.city || 'Pune'}</span>
+            <span className="truncate">{store?.city || store?.mobile || ''}</span>
             <span className="font-mono text-ochre-dark shrink-0">
-              {store?.subscription?.planId || 'PRO'}
+              {store?.subscription?.planId || 'FREE'}
             </span>
           </div>
         </NavLink>

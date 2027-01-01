@@ -33,10 +33,7 @@ import { ConfirmModal } from '../components/ConfirmModal';
 import { PaginationBar } from '../components/PaginationBar';
 import { EmptyState } from '../components/EmptyState';
 import { CardListSkeleton, ErrorBanner, TableSkeleton } from '../components/Skeletons';
-import {
-  BarcodeScannerModal,
-  INDIAN_AUTOFILL_SAMPLES
-} from '../components/BarcodeScannerModal';
+import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 
 const emptyForm = {
   name: '',
@@ -1127,7 +1124,6 @@ export const InventoryPage: React.FC = () => {
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onDetected={handleBarcodeLookup}
-        quickSamples={INDIAN_AUTOFILL_SAMPLES}
       />
     </div>
   );
