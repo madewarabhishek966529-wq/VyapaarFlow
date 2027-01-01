@@ -1,0 +1,78 @@
+{
+  "name": "@vyapaarflow/desktop",
+  "version": "2.0.0",
+  "private": true,
+  "description": "VyapaarFlow Desktop Counter Terminal (Electron)",
+  "main": "main.js",
+  "scripts": {
+    "start": "node run.js",
+    "dev": "node run.js --dev",
+    "pack:win": "electron-builder --win --dir",
+    "build:win": "electron-builder --win"
+  },
+  "build": {
+    "appId": "in.vyapaarflow.desktop",
+    "productName": "VyapaarFlow",
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "build/icon.png",
+      "build/icon.ico"
+    ],
+    "extraResources": [
+      {
+        "from": "../backend/dist",
+        "to": "backend/dist"
+      },
+      {
+        "from": "../backend/package.json",
+        "to": "backend/package.json"
+      },
+      {
+        "from": "../backend/.env",
+        "to": "backend/.env"
+      },
+      {
+        "from": "../shared/dist",
+        "to": "shared/dist"
+      },
+      {
+        "from": "../frontend/dist",
+        "to": "frontend/dist"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "VyapaarFlow"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0"
+  }
+}

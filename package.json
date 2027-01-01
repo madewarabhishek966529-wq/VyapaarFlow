@@ -5,9 +5,16 @@
   "workspaces": [
     "shared",
     "backend",
-    "frontend"
+    "frontend",
+    "desktop"
   ],
   "scripts": {
+    "app": "node app.js",
+    "app:dev": "node app.js --dev",
+    "app:mobile": "node app.js --mobile",
+    "app:android": "node app.js --android",
+    "build:desktop": "node app.js --build-desktop",
+    "build:android": "node app.js --build-android",
     "start": "node start.js",
     "dev": "node start.js",
     "dev:all": "node start.js",

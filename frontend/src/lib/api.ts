@@ -1,7 +1,40 @@
 import { isSupabaseConfigured, supabase } from './supabase';
 
-const BASE_URL =
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_URL) || '/api';
+const API_URL_STORAGE_KEY = 'vf_api_url';
+const ENV_API_URL =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_URL) || '';
+
+export function isNativeMobileApp(): boolean {
+  return Boolean(
+    typeof window !== 'undefined' && (window as any).Capacitor?.isNativePlatform?.()
+  );
+}
+
+export function getApiBaseUrl(): string {
+  try {
+    const custom = localStorage.getItem(API_URL_STORAGE_KEY)?.trim();
+    if (custom) return custom.replace(/\/+$/, '');
+  } catch {
+    // ignore storage access issues
+  }
+  if (ENV_API_URL) return String(ENV_API_URL).replace(/\/+$/, '');
+  // Android emulator maps 10.0.2.2 to host machine's localhost:5000
+  if (isNativeMobileApp()) return 'http://10.0.2.2:5000/api';
+  return '/api';
+}
+
+export function setCustomApiBaseUrl(url: string): void {
+  const cleaned = url.trim().replace(/\/+$/, '');
+  try {
+    if (!cleaned) {
+      localStorage.removeItem(API_URL_STORAGE_KEY);
+    } else {
+      localStorage.setItem(API_URL_STORAGE_KEY, cleaned);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -46,7 +79,7 @@ async function tryRefreshSession(): Promise<boolean> {
           return false;
         }
       }
-      return fetch(`${BASE_URL}/auth/refresh`, {
+      return fetch(`${getApiBaseUrl()}/auth/refresh`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' }
@@ -92,14 +125,14 @@ export async function apiRequest<T = any>(
     config.body = JSON.stringify(bodyData);
   }
 
-  let res = await fetch(`${BASE_URL}${endpoint}`, config);
+  let res = await fetch(`${getApiBaseUrl()}${endpoint}`, config);
 
   // Silent single-flight refresh on expired access token
   if (res.status === 401 && !skipAuthRefresh && !PUBLIC_AUTH_ENDPOINTS.test(endpoint)) {
     const refreshed = await tryRefreshSession();
     if (refreshed) {
       const freshHeaders = await buildAuthHeaders(fetchOpts.headers, true);
-      res = await fetch(`${BASE_URL}${endpoint}`, {
+      res = await fetch(`${getApiBaseUrl()}${endpoint}`, {
         ...config,
         headers: freshHeaders
       });
@@ -121,8 +154,9 @@ export async function apiRequest<T = any>(
 }
 
 async function downloadCsv(endpoint: string, filename: string): Promise<void> {
+  const baseUrl = getApiBaseUrl();
   let headers = await buildAuthHeaders(undefined, false);
-  let res = await fetch(`${BASE_URL}${endpoint}`, {
+  let res = await fetch(`${baseUrl}${endpoint}`, {
     method: 'GET',
     credentials: 'include',
     headers
@@ -132,7 +166,7 @@ async function downloadCsv(endpoint: string, filename: string): Promise<void> {
     const refreshed = await tryRefreshSession();
     if (refreshed) {
       headers = await buildAuthHeaders(undefined, false);
-      res = await fetch(`${BASE_URL}${endpoint}`, {
+      res = await fetch(`${baseUrl}${endpoint}`, {
         method: 'GET',
         credentials: 'include',
         headers
@@ -166,7 +200,7 @@ export const api = {
   delete: <T = any>(endpoint: string, options?: RequestOptions) =>
     apiRequest<T>(endpoint, { ...options, method: 'DELETE' }),
   downloadCsv,
-  csvUrl: (endpoint: string) => `${BASE_URL}${endpoint}`
+  csvUrl: (endpoint: string) => `${getApiBaseUrl()}${endpoint}`
 };
 
 export function reportClientError(error: unknown, context?: string): void {

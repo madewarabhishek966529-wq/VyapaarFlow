@@ -2,8 +2,11 @@ packages:
   - 'shared'
   - 'backend'
   - 'frontend'
+  - 'desktop'
 
 allowBuilds:
   core-js: true
   esbuild: true
+  electron: true
+  electron-winstaller: false
   mongodb-memory-server: true

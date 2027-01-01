@@ -42,8 +42,12 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     localStorage.setItem('vf_device_mode', next);
   };
 
-  const isRealDesktopViewport = viewportWidth >= 768;
-  const isPhoneUI = mode === 'phone' || (mode === 'auto' && viewportWidth < 768);
+  const isNativeMobile = Boolean(
+    typeof window !== 'undefined' && (window as any).Capacitor?.isNativePlatform?.()
+  );
+  const isRealDesktopViewport = !isNativeMobile && viewportWidth >= 768;
+  const isPhoneUI =
+    mode === 'phone' || (mode === 'auto' && (isNativeMobile || viewportWidth < 768));
   const isSimulatedPhone = mode === 'phone' && isRealDesktopViewport;
 
   return (

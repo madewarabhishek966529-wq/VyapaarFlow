@@ -1,3 +1,4 @@
+import path from 'path';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -49,5 +50,10 @@ export const ENV = {
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
     '',
   turnstileSecretKey: process.env.TURNSTILE_SECRET_KEY?.trim() || '',
-  sentryDsn: process.env.SENTRY_DSN?.trim() || ''
+  sentryDsn: process.env.SENTRY_DSN?.trim() || '',
+  serveFrontend: process.env.SERVE_FRONTEND === 'true' || isProd,
+  frontendDistDir:
+    process.env.FRONTEND_DIST_DIR?.trim() ||
+    path.resolve(__dirname, '../../../frontend/dist'),
+  localDbPath: process.env.VYAPAAR_DATA_DIR?.trim() || ''
 };

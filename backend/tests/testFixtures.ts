@@ -5,6 +5,8 @@ export interface TestShopContext {
   ownerAgent: ReturnType<typeof request.agent>;
   cashierAgent: ReturnType<typeof request.agent>;
   ownerEmail: string;
+  cashierEmail: string;
+  storeId: string;
   products: Record<string, any>;
   customer: any;
   supplier: any;
@@ -112,6 +114,8 @@ export async function bootstrapTestShop(prefix = 'shop'): Promise<TestShopContex
     ownerAgent,
     cashierAgent,
     ownerEmail,
+    cashierEmail,
+    storeId: reg.body.data.user.storeId,
     products,
     customer,
     supplier,

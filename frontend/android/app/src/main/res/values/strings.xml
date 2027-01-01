@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">VyapaarFlow</string>
+    <string name="title_activity_main">VyapaarFlow</string>
+    <string name="package_name">in.vyapaarflow.app</string>
+    <string name="custom_url_scheme">in.vyapaarflow.app</string>
+</resources>

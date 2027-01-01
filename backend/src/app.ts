@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import express, { Request, Response, NextFunction } from 'express';
 import zlib from 'zlib';
 import cors from 'cors';
@@ -24,22 +26,34 @@ app.use(attachRequestId);
 
 app.use(
   helmet({
-    contentSecurityPolicy: {
-      directives: {
-        defaultSrc: ["'none'"],
-        frameAncestors: ["'none'"]
-      }
-    },
+    contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: 'cross-origin' }
   })
 );
+
+// Strict API-only CSP; SPA frontend routes receive app-safe CSP below
+app.use(
+  '/api',
+  helmet.contentSecurityPolicy({
+    directives: {
+      defaultSrc: ["'none'"],
+      frameAncestors: ["'none'"]
+    }
+  })
+);
+
+const MOBILE_APP_ORIGINS = new Set(['capacitor://localhost', 'https://localhost', 'http://localhost']);
 
 app.use(
   cors({
     origin: (origin, cb) => {
       if (
         !origin ||
-        (!ENV.isProd && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) ||
+        MOBILE_APP_ORIGINS.has(origin) ||
+        (!ENV.isProd &&
+          /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(
+            origin
+          )) ||
         ENV.allowedOrigins.includes(origin)
       ) {
         return cb(null, true);
@@ -132,6 +146,53 @@ app.use('/api/sales', salesRoutes);
 app.use('/api', udhaarRoutes);
 app.use('/api/suppliers', supplierRoutes);
 app.use('/api', analyticsRoutes);
+
+// Serve built React SPA when running in unified Desktop / single-port app mode
+const spaIndexPath = path.join(ENV.frontendDistDir, 'index.html');
+if (ENV.serveFrontend && !ENV.isTest && fs.existsSync(spaIndexPath)) {
+  const spaCsp = helmet.contentSecurityPolicy({
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", 'https://challenges.cloudflare.com'],
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+      imgSrc: ["'self'", 'data:', 'blob:'],
+      connectSrc: [
+        "'self'",
+        'https://*.supabase.co',
+        'wss://*.supabase.co',
+        'https://world.openfoodfacts.org',
+        'https://challenges.cloudflare.com'
+      ],
+      mediaSrc: ["'self'", 'blob:'],
+      workerSrc: ["'self'", 'blob:'],
+      frameSrc: ["'self'", 'https://challenges.cloudflare.com'],
+      frameAncestors: ["'none'"]
+    }
+  });
+
+  app.use(
+    express.static(ENV.frontendDistDir, {
+      index: false,
+      setHeaders: (res, filePath) => {
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      }
+    })
+  );
+
+  app.get('*', spaCsp, (req, res, next) => {
+    if (req.path.startsWith('/api')) {
+      next();
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(spaIndexPath);
+  });
+}
 
 // Centralized error handler with structured redacted logging & prod error masking
 app.use((err: any, req: Request, res: Response, _next: NextFunction) => {

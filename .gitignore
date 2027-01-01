@@ -3,6 +3,12 @@ dist/
 build/
 coverage/
 backups/
+data/
+desktop/release/
+frontend/android/.gradle/
+frontend/android/app/build/
+frontend/android/build/
+frontend/android/local.properties
 .env
 .env.*
 !.env.example

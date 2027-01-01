@@ -1,3 +1,4 @@
+import fs from 'fs';
 import mongoose from 'mongoose';
 import { ENV } from './env';
 import { logger } from '../services/logger';
@@ -23,11 +24,33 @@ export async function connectDatabase(): Promise<string> {
       if (ENV.isProd) {
         throw new Error('Production MongoDB connection failed. Refusing to fall back to in-memory DB.');
       }
-      logger.warn('External MongoDB unavailable; starting in-memory MongoDB for local development');
+      logger.warn('External MongoDB unavailable; starting embedded MongoDB for local app');
     }
   }
 
   const { MongoMemoryServer } = await import('mongodb-memory-server');
+
+  // Persist local desktop app data on disk when VYAPAAR_DATA_DIR is provided
+  if (!ENV.isTest && ENV.localDbPath) {
+    try {
+      fs.mkdirSync(ENV.localDbPath, { recursive: true });
+      memoryServer = await MongoMemoryServer.create({
+        instance: {
+          dbPath: ENV.localDbPath,
+          storageEngine: 'wiredTiger'
+        }
+      });
+      const persistedUri = memoryServer.getUri();
+      await mongoose.connect(persistedUri);
+      logger.info('Connected to persistent local MongoDB', { dbPath: ENV.localDbPath });
+      return persistedUri;
+    } catch (err) {
+      logger.warn('Persistent local MongoDB failed; falling back to ephemeral in-memory DB', {
+        reason: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }
+
   memoryServer = await MongoMemoryServer.create();
   const memUri = memoryServer.getUri();
   await mongoose.connect(memUri);
