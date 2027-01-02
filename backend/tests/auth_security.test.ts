@@ -1,7 +1,9 @@
+import fs from 'fs';
 import request from 'supertest';
 import app from '../src/app';
 import { connectDatabase, closeDatabase } from '../src/config/db';
 import { redactSensitive } from '../src/services/logger';
+import { formatCsvCell, getStoreBackupDirs } from '../src/services/backupService';
 import * as supabaseAuth from '../src/services/supabaseAuth';
 import { bootstrapTestShop, type TestShopContext } from './testFixtures';
 
@@ -425,5 +427,61 @@ describe('Authentication, Session Security, RBAC, IDOR & Input Hardening Suite',
     } finally {
       verifySpy.mockRestore();
     }
+  });
+
+  it('generates valid multi-sheet XLSX + CSV backups with RBAC, path-traversal guard, and formula-injection protection', async () => {
+    // Formula injection neutralization check
+    expect(formatCsvCell("=CMD|' /C calc'!A0")).toBe("'=CMD|' /C calc'!A0");
+    expect(formatCsvCell('+SUM(A1:A5)')).toBe("'+SUM(A1:A5)");
+    expect(formatCsvCell('@HYPERLINK("http://evil")')).toContain("'@HYPERLINK");
+
+    // Cashier cannot access or download backups
+    const cashierStatus = await ctxA.cashierAgent.get('/api/backups/status');
+    const cashierRun = await ctxA.cashierAgent.post('/api/backups/run');
+    expect(cashierStatus.status).toBe(403);
+    expect(cashierRun.status).toBe(403);
+
+    // Owner triggers full XLSX + CSV backup
+    const runRes = await ctxA.ownerAgent.post('/api/backups/run');
+    expect(runRes.status).toBe(200);
+    expect(runRes.body.data.counts.products).toBeGreaterThanOrEqual(8);
+    expect(runRes.body.data.snapshots.length).toBeGreaterThanOrEqual(1);
+
+    // Download master Excel (.xlsx) and verify ZIP/OOXML magic header (PK\x03\x04)
+    const xlsxRes = await ctxA.ownerAgent
+      .get('/api/backups/download/xlsx')
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(Buffer.from(c)));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(xlsxRes.status).toBe(200);
+    expect(xlsxRes.headers['content-type']).toContain('spreadsheetml.sheet');
+    expect(Buffer.isBuffer(xlsxRes.body)).toBe(true);
+    expect(xlsxRes.body.subarray(0, 4).toString('hex')).toBe('504b0304');
+
+    // Download individual CSV and ZIP bundle
+    const csvRes = await ctxA.ownerAgent.get('/api/backups/download/csv/products');
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.text).toContain('Aashirvaad Shudh Chakki Atta 10kg');
+
+    const zipRes = await ctxA.ownerAgent
+      .get('/api/backups/download/csv-bundle')
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(Buffer.from(c)));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(zipRes.status).toBe(200);
+    expect(zipRes.body.subarray(0, 4).toString('hex')).toBe('504b0304');
+
+    // Invalid / traversal entity is rejected
+    const badEntity = await ctxA.ownerAgent.get('/api/backups/download/csv/not_allowed');
+    expect(badEntity.status).toBe(400);
+
+    // Clean up test store backup directory
+    fs.rmSync(getStoreBackupDirs(ctxA.storeId).base, { recursive: true, force: true });
   });
 });

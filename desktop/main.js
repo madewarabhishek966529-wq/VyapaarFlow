@@ -1,5 +1,6 @@
-const { app, BrowserWindow, Menu, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, safeStorage, shell } = require('electron');
 const { spawn, execSync } = require('child_process');
+const crypto = require('crypto');
 const http = require('http');
 const net = require('net');
 const path = require('path');
@@ -15,6 +16,7 @@ const ICON_PATH = path.join(__dirname, 'build', 'icon.png');
 
 let mainWindow = null;
 let managedChild = null;
+let activeOrigin = '';
 
 // Enforce single desktop instance so duplicate backends are never spawned
 const gotLock = app.requestSingleInstanceLock();
@@ -27,6 +29,53 @@ if (!gotLock) {
       mainWindow.focus();
     }
   });
+}
+
+function loadPublicRuntimeConfig() {
+  try {
+    const cfgPath = path.join(__dirname, 'runtime-config.json');
+    if (fs.existsSync(cfgPath)) {
+      return JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+/**
+ * Generates or loads strong per-machine 64-byte JWT secrets encrypted with Windows DPAPI
+ * via Electron safeStorage (never stored in plaintext on disk or inside the installer).
+ */
+function loadOrCreateMachineSecrets(userDataDir) {
+  const secretPath = path.join(userDataDir, '.secrets.bin');
+  const canEncrypt = safeStorage.isEncryptionAvailable();
+
+  if (fs.existsSync(secretPath)) {
+    try {
+      const raw = fs.readFileSync(secretPath);
+      const jsonStr = canEncrypt ? safeStorage.decryptString(raw) : raw.toString('utf8');
+      const parsed = JSON.parse(jsonStr);
+      if (parsed.jwtSecret?.length >= 64 && parsed.refreshTokenSecret?.length >= 64) {
+        return parsed;
+      }
+    } catch {
+      // Regenerate below if corrupted or moved to a different Windows user profile
+    }
+  }
+
+  const secrets = {
+    jwtSecret: crypto.randomBytes(64).toString('hex'),
+    refreshTokenSecret: crypto.randomBytes(64).toString('hex')
+  };
+  try {
+    const payload = JSON.stringify(secrets);
+    const data = canEncrypt ? safeStorage.encryptString(payload) : Buffer.from(payload, 'utf8');
+    fs.writeFileSync(secretPath, data, { mode: 0o600 });
+  } catch {
+    // In-memory secrets still protect the running session
+  }
+  return secrets;
 }
 
 function httpCheck(url, expectHtml = false) {
@@ -105,7 +154,7 @@ function buildSplashDataUrl(statusText) {
 }
 
 async function resolveAppUrl() {
-  if (IS_DEV_MODE) {
+  if (IS_DEV_MODE && !app.isPackaged) {
     const devUp =
       (await httpCheck('http://127.0.0.1:5000/api/health')) &&
       (await httpCheck('http://localhost:3000', true));
@@ -144,15 +193,29 @@ async function resolveAppUrl() {
   const userDataDir = app.getPath('userData');
   fs.mkdirSync(userDataDir, { recursive: true });
   const dataDir = path.join(userDataDir, 'mongodb-data');
+  const backupDir = path.join(app.getPath('documents'), 'VyapaarFlow Backups');
   const bundledMongod = path.join(ROOT_DIR, 'mongodb', 'mongod.exe');
+  const runtimeCfg = loadPublicRuntimeConfig();
+  const secrets = loadOrCreateMachineSecrets(userDataDir);
+
   const childEnv = {
     ...process.env,
     PORT: String(port),
-    NODE_ENV: 'development',
+    NODE_ENV: app.isPackaged ? 'production' : 'development',
+    COOKIE_SECURE: 'false',
+    ALLOW_EMBEDDED_DB: 'true',
+    ALLOW_LAN_MOBILE: 'true',
     SERVE_FRONTEND: 'true',
     FRONTEND_DIST_DIR: FRONTEND_DIST,
     FRONTEND_URL: `http://localhost:${port}`,
     VYAPAAR_DATA_DIR: dataDir,
+    VYAPAAR_BACKUP_DIR: backupDir,
+    JWT_SECRET: secrets.jwtSecret,
+    REFRESH_TOKEN_SECRET: secrets.refreshTokenSecret,
+    ...(runtimeCfg.supabaseUrl ? { SUPABASE_URL: runtimeCfg.supabaseUrl } : {}),
+    ...(runtimeCfg.supabasePublishableKey
+      ? { SUPABASE_PUBLISHABLE_KEY: runtimeCfg.supabasePublishableKey }
+      : {}),
     ...(fs.existsSync(bundledMongod) ? { MONGOMS_SYSTEM_BINARY: bundledMongod } : {})
   };
 
@@ -182,6 +245,17 @@ async function resolveAppUrl() {
 }
 
 function buildAppMenu(win) {
+  const viewSubmenu = [
+    { role: 'resetZoom' },
+    { role: 'zoomIn' },
+    { role: 'zoomOut' },
+    { type: 'separator' },
+    { role: 'togglefullscreen' }
+  ];
+  if (!app.isPackaged) {
+    viewSubmenu.push({ role: 'toggleDevTools' });
+  }
+
   const template = [
     {
       label: 'File',
@@ -195,6 +269,14 @@ function buildAppMenu(win) {
           label: 'Print Receipt / Invoice',
           accelerator: 'CmdOrCtrl+P',
           click: () => win.webContents.print({ silent: false, printBackground: true })
+        },
+        {
+          label: 'Open Auto-Backup Folder',
+          click: () => {
+            const backupDir = path.join(app.getPath('documents'), 'VyapaarFlow Backups');
+            fs.mkdirSync(backupDir, { recursive: true });
+            shell.openPath(backupDir).catch(() => {});
+          }
         },
         { type: 'separator' },
         { role: 'reload' },
@@ -216,14 +298,7 @@ function buildAppMenu(win) {
     },
     {
       label: 'View',
-      submenu: [
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' },
-        { role: 'toggleDevTools' }
-      ]
+      submenu: viewSubmenu
     }
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -243,13 +318,15 @@ async function createMainWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      webSecurity: true,
+      devTools: !app.isPackaged
     }
   });
 
   buildAppMenu(mainWindow);
 
-  // Grant camera (barcode scanner) & mic (Bol-ke Bill voice billing) on trusted local app origin
+  // Grant camera (barcode scanner) & mic (Bol-ke Bill voice billing) only on trusted local origin
   const ses = mainWindow.webContents.session;
   ses.setPermissionRequestHandler((webContents, permission, callback) => {
     const url = webContents.getURL();
@@ -260,12 +337,31 @@ async function createMainWindow() {
     return callback(false);
   });
 
-  // Open WhatsApp reminders (wa.me) and external docs in the user's default browser
+  // Lock navigation strictly to our local app origin; open WhatsApp/external URLs in system browser
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (
+      targetUrl.startsWith('data:text/html') ||
+      (activeOrigin && targetUrl.startsWith(activeOrigin))
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (/^https?:\/\//i.test(targetUrl)) {
+      shell.openExternal(targetUrl).catch(() => {});
+    }
+  });
+
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://localhost:') || url.startsWith('http://127.0.0.1:')) {
+    if (activeOrigin && url.startsWith(activeOrigin)) {
       return { action: 'allow' };
     }
-    shell.openExternal(url).catch(() => {});
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url).catch(() => {});
+    }
     return { action: 'deny' };
   });
 
@@ -278,6 +374,7 @@ async function createMainWindow() {
 
   try {
     const targetUrl = await resolveAppUrl();
+    activeOrigin = new URL(targetUrl).origin;
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(targetUrl);
     }

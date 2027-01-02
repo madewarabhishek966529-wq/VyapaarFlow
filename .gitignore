@@ -6,6 +6,7 @@ backups/
 data/
 desktop/release/
 desktop/staging/
+desktop/runtime-config.json
 VyapaarFlow-Setup.exe
 VyapaarFlow.apk
 VyapaarFlow-Reel-Ad.mp4

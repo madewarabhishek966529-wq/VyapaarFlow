@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, UserPlus } from 'lucide-react';
+import { Check, Copy, DatabaseBackup, Download, FileSpreadsheet, RefreshCw, Smartphone, UserPlus } from 'lucide-react';
 import type { AppLanguage, PlanId, SubscriptionPlanDef, UserRole } from '@vyapaarflow/shared';
 import { api } from '../lib/api';
 import { formatDate, formatINR } from '../lib/format';
@@ -18,17 +18,39 @@ interface StaffMember {
   createdAt?: string;
 }
 
+interface BackupStatusResponse {
+  storeId: string;
+  shopName: string;
+  lastBackupAt: string;
+  reason: string;
+  backupDir: string;
+  xlsxPath: string;
+  csvDir: string;
+  counts: {
+    products: number;
+    sales: number;
+    customers: number;
+    suppliers: number;
+    expenses: number;
+    gallaClosings: number;
+  };
+  snapshots: { name: string; createdAt: string; sizeBytes: number }[];
+  lanApiUrls: string[];
+}
+
 export const PlansSettingsPage: React.FC = () => {
   const { t, setLanguage } = useLanguage();
   const { store, canManage, isOwner, updateStore, refreshStore } = useStore();
   const { isPhoneUI } = useDevice();
   const queryClient = useQueryClient();
 
-  const [tab, setTab] = useState<'plans' | 'settings' | 'staff'>('plans');
+  const [tab, setTab] = useState<'plans' | 'settings' | 'staff' | 'backups'>('plans');
   const [cycle, setCycle] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
 
   const [staffForm, setStaffForm] = useState({
     name: '',
@@ -98,6 +120,33 @@ export const PlansSettingsPage: React.FC = () => {
       return res.data;
     },
     enabled: isOwner && tab === 'staff'
+  });
+
+  const {
+    data: backupStatus,
+    isLoading: backupLoading,
+    refetch: refetchBackups
+  } = useQuery({
+    queryKey: ['backup-status'],
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{ success: boolean; data: BackupStatusResponse }>(
+        '/backups/status',
+        { signal }
+      );
+      return res.data;
+    },
+    enabled: canManage && tab === 'backups'
+  });
+
+  const runBackupMutation = useMutation({
+    mutationFn: () => api.post<{ success: boolean; message: string; data: BackupStatusResponse }>('/backups/run', {}),
+    onSuccess: (res) => {
+      setErrorMsg(null);
+      setNotice(res.message || 'Backup updated');
+      queryClient.setQueryData(['backup-status'], res.data);
+      setTimeout(() => setNotice(null), 3500);
+    },
+    onError: (err: any) => setErrorMsg(err.message || 'Could not run backup')
   });
 
   const activateMutation = useMutation({
@@ -208,6 +257,21 @@ export const PlansSettingsPage: React.FC = () => {
               }`}
             >
               {t('plan.tabStaff')}
+            </button>
+          )}
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => setTab('backups')}
+              className={`h-8 ${
+                isPhoneUI ? 'flex-1 px-2' : 'px-3.5'
+              } rounded-md text-xs font-medium transition-colors ${
+                tab === 'backups'
+                  ? 'bg-khata-card text-ink-primary shadow-khata'
+                  : 'text-ink-secondary'
+              }`}
+            >
+              Backups &amp; Mobile
             </button>
           )}
         </div>
@@ -513,6 +577,245 @@ export const PlansSettingsPage: React.FC = () => {
               </div>
             )}
           </div>
+        </div>
+      ) : tab === 'backups' && canManage ? (
+        <div className="space-y-5">
+          {/* Auto-Backup Status & Instant Download Card */}
+          <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-6'} space-y-5`}>
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-2 text-xs font-mono text-forest bg-forest-soft px-2.5 py-1 rounded-md">
+                  <DatabaseBackup className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Auto-backup active on every add / edit / delete</span>
+                </div>
+                <h2 className="text-lg font-medium text-ink-primary pt-1">
+                  Automatic Excel (.xlsx) &amp; CSV Backups
+                </h2>
+                <p className="text-xs text-ink-secondary">
+                  Every bill, product, udhaar entry, supplier payment, expense, and nightly galla is automatically mirrored to Excel and CSV files.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={runBackupMutation.isPending}
+                onClick={() => runBackupMutation.mutate()}
+                className="btn-primary h-9 px-4 text-xs"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${runBackupMutation.isPending ? 'animate-spin' : ''}`}
+                  strokeWidth={1.75}
+                />
+                <span>{runBackupMutation.isPending ? 'Backing up...' : 'Backup Now'}</span>
+              </button>
+            </div>
+
+            {backupLoading ? (
+              <TableSkeleton rows={3} />
+            ) : backupStatus ? (
+              <>
+                <div className="p-3.5 rounded-xl bg-khata-raised border border-khata-rule text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-ink-secondary">Last auto-backup</span>
+                    <span className="font-mono text-ink-primary">
+                      {new Date(backupStatus.lastBackupAt).toLocaleString()} ({backupStatus.reason})
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-ink-secondary">Local backup folder</span>
+                    <span className="font-mono text-[11px] text-ochre-dark break-all">
+                      {backupStatus.backupDir}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  className={`grid ${
+                    isPhoneUI ? 'grid-cols-2 gap-2.5' : 'grid-cols-3 sm:grid-cols-6 gap-3'
+                  }`}
+                >
+                  {[
+                    { label: 'Products', val: backupStatus.counts.products },
+                    { label: 'Bills', val: backupStatus.counts.sales },
+                    { label: 'Customers', val: backupStatus.counts.customers },
+                    { label: 'Suppliers', val: backupStatus.counts.suppliers },
+                    { label: 'Expenses', val: backupStatus.counts.expenses },
+                    { label: 'Galla logs', val: backupStatus.counts.gallaClosings }
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="p-3 rounded-xl bg-khata-bg border border-khata-rule"
+                    >
+                      <div className="text-[11px] text-ink-muted">{item.label}</div>
+                      <div className="text-lg font-mono font-medium text-ink-primary mt-0.5">
+                        {item.val}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Full Master Downloads */}
+                <div className="flex flex-wrap gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={downloadingKey !== null}
+                    onClick={async () => {
+                      setErrorMsg(null);
+                      setDownloadingKey('xlsx');
+                      try {
+                        const stamp = new Date().toISOString().slice(0, 10);
+                        await api.downloadFile(
+                          '/backups/download/xlsx',
+                          `VyapaarFlow-Backup-${stamp}.xlsx`
+                        );
+                        await refetchBackups();
+                      } catch (err: any) {
+                        setErrorMsg(err.message || 'Could not download Excel backup');
+                      } finally {
+                        setDownloadingKey(null);
+                      }
+                    }}
+                    className="btn-primary h-10 px-4 text-xs"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" strokeWidth={1.6} />
+                    <span>
+                      {downloadingKey === 'xlsx'
+                        ? 'Preparing Excel...'
+                        : 'Download Full Excel (.xlsx)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={downloadingKey !== null}
+                    onClick={async () => {
+                      setErrorMsg(null);
+                      setDownloadingKey('zip');
+                      try {
+                        const stamp = new Date().toISOString().slice(0, 10);
+                        await api.downloadFile(
+                          '/backups/download/csv-bundle',
+                          `VyapaarFlow-CSV-Backup-${stamp}.zip`
+                        );
+                      } catch (err: any) {
+                        setErrorMsg(err.message || 'Could not download CSV zip');
+                      } finally {
+                        setDownloadingKey(null);
+                      }
+                    }}
+                    className="btn-secondary h-10 px-4 text-xs"
+                  >
+                    <Download className="w-4 h-4" strokeWidth={1.6} />
+                    <span>
+                      {downloadingKey === 'zip' ? 'Preparing ZIP...' : 'Download All CSVs (.zip)'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Individual CSV Table Exports */}
+                <div className="pt-3 border-t border-khata-rule space-y-2.5">
+                  <div className="text-xs font-medium text-ink-secondary">
+                    Individual CSV tables (UTF-8 Excel compatible)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { id: 'products', label: 'Products CSV' },
+                      { id: 'sales', label: 'Sales Bills CSV' },
+                      { id: 'customers_udhaar', label: 'Udhaar Customers CSV' },
+                      { id: 'suppliers', label: 'Suppliers CSV' },
+                      { id: 'expenses', label: 'Expenses CSV' },
+                      { id: 'nightly_galla', label: 'Nightly Galla CSV' }
+                    ].map((csv) => (
+                      <button
+                        key={csv.id}
+                        type="button"
+                        disabled={downloadingKey !== null}
+                        onClick={async () => {
+                          setErrorMsg(null);
+                          setDownloadingKey(csv.id);
+                          try {
+                            const stamp = new Date().toISOString().slice(0, 10);
+                            await api.downloadFile(
+                              `/backups/download/csv/${csv.id}`,
+                              `VyapaarFlow-${csv.id}-${stamp}.csv`
+                            );
+                          } catch (err: any) {
+                            setErrorMsg(err.message || 'Could not download CSV');
+                          } finally {
+                            setDownloadingKey(null);
+                          }
+                        }}
+                        className="btn-secondary h-8 px-3 text-xs"
+                      >
+                        <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        <span>{csv.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Rolling Snapshots */}
+                {backupStatus.snapshots.length > 0 && (
+                  <div className="pt-3 border-t border-khata-rule space-y-2">
+                    <div className="text-xs font-medium text-ink-secondary">
+                      Rolling Snapshots on Disk ({backupStatus.snapshots.length} / 30 retained)
+                    </div>
+                    <div className="max-h-40 overflow-y-auto divide-y divide-khata-rule rounded-xl border border-khata-rule bg-khata-bg px-3">
+                      {backupStatus.snapshots.slice(0, 8).map((snap) => (
+                        <div
+                          key={snap.name}
+                          className="py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="font-mono text-ink-primary truncate">{snap.name}</span>
+                          <span className="font-mono text-ink-muted shrink-0">
+                            {(snap.sizeBytes / 1024).toFixed(1)} KB
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+
+          {/* Connect Android Phone (Pocket Dukaan) */}
+          {backupStatus && backupStatus.lanApiUrls?.length > 0 && (
+            <div className={`khata-card ${isPhoneUI ? 'p-4' : 'p-6'} space-y-3`}>
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-ochre" strokeWidth={1.6} />
+                <h3 className="text-sm font-medium text-ink-primary">
+                  Connect Android Phone (Pocket Dukaan APK)
+                </h3>
+              </div>
+              <p className="text-xs text-ink-secondary leading-relaxed">
+                Keep this PC and your Android phone on the same Wi-Fi, then paste this URL into{' '}
+                <strong>Shop Server Connection</strong> on the Android login screen and tap{' '}
+                <strong>Test &amp; Save</strong>:
+              </p>
+              <div className="space-y-2">
+                {backupStatus.lanApiUrls.map((url) => (
+                  <div
+                    key={url}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-khata-raised border border-khata-rule"
+                  >
+                    <span className="font-mono text-xs text-ink-primary truncate">{url}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(url).catch(() => {});
+                        setCopiedUrl(url);
+                        setTimeout(() => setCopiedUrl(null), 2000);
+                      }}
+                      className="btn-secondary h-7 px-2.5 text-xs shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <span>{copiedUrl === url ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <form

@@ -177,7 +177,8 @@ function getAndroidEnv(androidDir) {
     const studioJbr = 'C:\\Program Files\\Android\\Android Studio\\jbr';
     if (!env.JAVA_HOME && fs.existsSync(path.join(studioJbr, 'bin', 'java.exe'))) {
       env.JAVA_HOME = studioJbr;
-      env.PATH = `${path.join(studioJbr, 'bin')};${env.PATH || ''}`;
+      const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'Path';
+      env[pathKey] = `${path.join(studioJbr, 'bin')};${env[pathKey] || ''}`;
     }
   }
   return env;
@@ -186,10 +187,19 @@ function getAndroidEnv(androidDir) {
 function launchAndroid(buildApkOnly) {
   const frontendDir = path.join(ROOT, 'frontend');
   const androidDir = path.join(frontendDir, 'android');
+  const lanIp = getLanIp();
+  const defaultMobileApi =
+    process.env.VITE_API_URL ||
+    process.env.VITE_DEFAULT_MOBILE_API_URL ||
+    (lanIp && lanIp !== 'localhost' ? `http://${lanIp}:5000/api` : 'http://10.0.2.2:5000/api');
 
   console.log('[VyapaarFlow] Building frontend & syncing Capacitor Android project...');
+  console.log(`[VyapaarFlow] Default mobile shop server URL: ${defaultMobileApi}`);
   runSync(`${pm} --filter @vyapaarflow/shared build`);
-  runSync(`${pm} --filter @vyapaarflow/frontend build`);
+  runSync(`${pm} --filter @vyapaarflow/frontend build`, ROOT, {
+    ...process.env,
+    VITE_DEFAULT_MOBILE_API_URL: defaultMobileApi
+  });
 
   if (!fs.existsSync(androidDir)) {
     runSync(`${pm} --filter @vyapaarflow/frontend exec cap add android`);
@@ -199,7 +209,7 @@ function launchAndroid(buildApkOnly) {
   const androidEnv = getAndroidEnv(androidDir);
 
   if (buildApkOnly) {
-    const gradlew = isWin ? 'gradlew.bat' : './gradlew';
+    const gradlew = isWin ? `"${path.join(androidDir, 'gradlew.bat')}"` : './gradlew';
     console.log('[VyapaarFlow] Compiling Android Debug APK...');
     runSync(`${gradlew} assembleDebug`, androidDir, androidEnv);
     const apkSrc = path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');

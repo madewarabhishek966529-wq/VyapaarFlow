@@ -1,7 +1,8 @@
 /**
- * Prepares a self-contained, symlink-free production bundle in desktop/staging/ for electron-builder:
- * - Pruned production backend + flat node_modules + compiled dist + shared/dist + .env
- * - Pre-cached Windows mongod.exe (so installed app starts offline with zero DB download)
+ * Prepares a self-contained, hardened production bundle for electron-builder:
+ * - Pruned production backend + flat hoisted node_modules + compiled dist + shared/dist
+ * - ZERO plaintext .env file placed in resources/ (public Supabase client config goes inside app.asar)
+ * - Pre-cached Windows mongod.exe so installed app runs offline with zero DB download
  */
 
 const { execSync } = require('child_process');
@@ -14,6 +15,22 @@ const ROOT_DIR = path.resolve(DESKTOP_DIR, '..');
 const STAGING_DIR = path.join(DESKTOP_DIR, 'staging');
 const BACKEND_STAGE = path.join(STAGING_DIR, 'backend');
 const MONGO_STAGE = path.join(STAGING_DIR, 'mongodb');
+const RUNTIME_CFG_PATH = path.join(DESKTOP_DIR, 'runtime-config.json');
+
+function parseSimpleEnv(filePath) {
+  const out = {};
+  if (!fs.existsSync(filePath)) return out;
+  for (const line of fs.readFileSync(filePath, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+    out[key] = val;
+  }
+  return out;
+}
 
 console.log('[Bundle] Cleaning staging directory...');
 fs.rmSync(STAGING_DIR, { recursive: true, force: true });
@@ -43,15 +60,19 @@ fs.cpSync(path.join(ROOT_DIR, 'shared', 'dist'), path.join(sharedTarget, 'dist')
   force: true
 });
 
-const backendEnv = path.join(ROOT_DIR, 'backend', '.env');
-if (fs.existsSync(backendEnv)) {
-  fs.cpSync(backendEnv, path.join(BACKEND_STAGE, '.env'), { force: true });
-}
-
-// Strip non-runtime folders inside staging backend to keep installer lean
-for (const junk of ['src', 'tests', 'tsconfig.json', 'jest.config.js', 'Dockerfile']) {
+// Strip non-runtime folders & NEVER copy any .env file into loose resources/
+for (const junk of ['src', 'tests', 'tsconfig.json', 'jest.config.js', 'Dockerfile', '.env', '.env.local']) {
   fs.rmSync(path.join(BACKEND_STAGE, junk), { recursive: true, force: true });
 }
+
+// Write ONLY public (non-secret) Supabase client config into runtime-config.json (packed inside app.asar)
+const backendEnv = parseSimpleEnv(path.join(ROOT_DIR, 'backend', '.env'));
+const runtimeConfig = {
+  supabaseUrl: process.env.SUPABASE_URL || backendEnv.SUPABASE_URL || '',
+  supabasePublishableKey:
+    process.env.SUPABASE_PUBLISHABLE_KEY || backendEnv.SUPABASE_PUBLISHABLE_KEY || ''
+};
+fs.writeFileSync(RUNTIME_CFG_PATH, JSON.stringify(runtimeConfig, null, 2), 'utf8');
 
 // Bundle cached Windows mongod binary if present so installed app runs completely standalone
 fs.mkdirSync(MONGO_STAGE, { recursive: true });
@@ -68,4 +89,4 @@ if (fs.existsSync(cacheDir)) {
   }
 }
 
-console.log('[Bundle] Standalone staging complete.');
+console.log('[Bundle] Hardened standalone staging complete (zero .env files in resources).');
