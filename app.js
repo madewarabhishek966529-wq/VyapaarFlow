@@ -161,6 +161,28 @@ function launchMobileLan() {
   );
 }
 
+function getAndroidEnv(androidDir) {
+  const env = { ...process.env };
+  if (isWin) {
+    const defaultSdk = path.join(process.env.LOCALAPPDATA || '', 'Android', 'Sdk');
+    if (!env.ANDROID_HOME && fs.existsSync(defaultSdk)) {
+      env.ANDROID_HOME = defaultSdk;
+      env.ANDROID_SDK_ROOT = defaultSdk;
+    }
+    const localProps = path.join(androidDir, 'local.properties');
+    if (!fs.existsSync(localProps) && env.ANDROID_HOME) {
+      const escaped = env.ANDROID_HOME.replace(/\\/g, '\\\\').replace(/:/g, '\\:');
+      fs.writeFileSync(localProps, `sdk.dir=${escaped}\n`);
+    }
+    const studioJbr = 'C:\\Program Files\\Android\\Android Studio\\jbr';
+    if (!env.JAVA_HOME && fs.existsSync(path.join(studioJbr, 'bin', 'java.exe'))) {
+      env.JAVA_HOME = studioJbr;
+      env.PATH = `${path.join(studioJbr, 'bin')};${env.PATH || ''}`;
+    }
+  }
+  return env;
+}
+
 function launchAndroid(buildApkOnly) {
   const frontendDir = path.join(ROOT, 'frontend');
   const androidDir = path.join(frontendDir, 'android');
@@ -174,21 +196,28 @@ function launchAndroid(buildApkOnly) {
   }
   runSync(`${pm} --filter @vyapaarflow/frontend exec cap sync android`);
 
+  const androidEnv = getAndroidEnv(androidDir);
+
   if (buildApkOnly) {
     const gradlew = isWin ? 'gradlew.bat' : './gradlew';
     console.log('[VyapaarFlow] Compiling Android Debug APK...');
-    runSync(`${gradlew} assembleDebug`, androidDir);
-    console.log(
-      `\n[VyapaarFlow] APK ready: ${path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk')}`
-    );
+    runSync(`${gradlew} assembleDebug`, androidDir, androidEnv);
+    const apkSrc = path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
+    const apkOut = path.join(ROOT, 'VyapaarFlow.apk');
+    if (fs.existsSync(apkSrc)) {
+      fs.copyFileSync(apkSrc, apkOut);
+    }
+    console.log(`\n[VyapaarFlow] APK ready:`);
+    console.log(`  • ${apkOut}`);
+    console.log(`  • ${apkSrc}`);
     return;
   }
 
   try {
-    runSync(`${pm} --filter @vyapaarflow/frontend exec cap run android`);
+    runSync(`${pm} --filter @vyapaarflow/frontend exec cap run android`, ROOT, androidEnv);
   } catch {
     console.log('\n[VyapaarFlow] No running Android emulator/device found — opening Android Studio...');
-    runSync(`${pm} --filter @vyapaarflow/frontend exec cap open android`);
+    runSync(`${pm} --filter @vyapaarflow/frontend exec cap open android`, ROOT, androidEnv);
   }
 }
 
