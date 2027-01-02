@@ -49,7 +49,7 @@ if (fs.existsSync(backendEnv)) {
 }
 
 // Strip non-runtime folders inside staging backend to keep installer lean
-for (const junk of ['src', 'tests', 'tsconfig.json', 'jest.config.js']) {
+for (const junk of ['src', 'tests', 'tsconfig.json', 'jest.config.js', 'Dockerfile']) {
   fs.rmSync(path.join(BACKEND_STAGE, junk), { recursive: true, force: true });
 }
 

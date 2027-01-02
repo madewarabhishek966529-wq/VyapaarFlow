@@ -3,6 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "description": "VyapaarFlow Desktop Counter Terminal (Electron)",
+  "author": "VyapaarFlow",
   "main": "main.js",
   "scripts": {
     "start": "node run.js",
@@ -30,7 +31,18 @@
     "extraResources": [
       {
         "from": "staging/backend",
-        "to": "backend"
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!node_modules/**"
+        ]
+      },
+      {
+        "from": "staging/backend/node_modules",
+        "to": "backend/node_modules",
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "staging/mongodb",
