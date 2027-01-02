@@ -38,6 +38,7 @@ interface StoreContextType {
   isLoading: boolean;
   needsOnboarding: boolean;
   pendingEmail: string | null;
+  connectionError: string | null;
   isSupabaseAuth: boolean;
   isPasswordRecovery: boolean;
   canManage: boolean;
@@ -47,6 +48,7 @@ interface StoreContextType {
   completeOnboarding: (payload: OnboardingInput) => Promise<void>;
   requestPasswordReset: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
+  retryConnection: () => Promise<void>;
   logout: () => Promise<void>;
   refreshStore: () => Promise<void>;
   updateStore: (patch: Partial<StoreProfile>) => Promise<void>;
@@ -95,6 +97,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isLoading, setIsLoading] = useState(true);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
 
   const syncSeqRef = useRef(0);
@@ -104,11 +107,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setStore(null);
     setNeedsOnboarding(false);
     setPendingEmail(null);
+    setConnectionError(null);
     setIsPasswordRecovery(false);
     queryClient.clear();
   }, [queryClient]);
 
-  const syncSupabaseSession = useCallback(async () => {
+  const syncSupabaseSession = useCallback(async (throwOnNetworkError = false) => {
     const seq = ++syncSeqRef.current;
     if (!supabase) {
       setIsLoading(false);
@@ -128,6 +132,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setStore(null);
         setNeedsOnboarding(false);
         setPendingEmail(null);
+        setConnectionError(null);
         return;
       }
 
@@ -138,6 +143,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }>('/auth/me');
         if (seq !== syncSeqRef.current) return;
         clearPendingShop();
+        setConnectionError(null);
         setUser(res.data.user);
         setStore(res.data.store);
         setNeedsOnboarding(false);
@@ -145,6 +151,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } catch (err) {
         if (seq !== syncSeqRef.current) return;
         if (err instanceof ApiError && err.status === 403 && err.code === 'SHOP_ONBOARDING_REQUIRED') {
+          setConnectionError(null);
           const pending = readPendingShop(email);
           if (pending) {
             try {
@@ -177,10 +184,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setPendingEmail(email || null);
           return;
         }
+
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Cannot connect to VyapaarFlow shop server. Check your network and Shop Server URL.';
         setUser(null);
         setStore(null);
         setNeedsOnboarding(false);
         setPendingEmail(null);
+        setConnectionError(msg);
+        if (throwOnNetworkError) {
+          throw new Error(msg);
+        }
       }
     } finally {
       if (seq === syncSeqRef.current) {
@@ -246,13 +262,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [loadLegacySession, resetAuthState, syncSupabaseSession]);
 
   const login = async (email: string, password: string) => {
+    setConnectionError(null);
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
         throw new Error(error.message);
       }
       queryClient.clear();
-      await syncSupabaseSession();
+      await syncSupabaseSession(true);
       return;
     }
 
@@ -263,6 +280,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     queryClient.clear();
     setUser(res.data.user);
     setStore(res.data.store);
+  };
+
+  const retryConnection = async () => {
+    setConnectionError(null);
+    if (isSupabaseConfigured && supabase) {
+      await syncSupabaseSession(false);
+    } else {
+      await loadLegacySession();
+    }
   };
 
   const register = async (payload: RegisterInput): Promise<RegisterResult> => {
@@ -435,6 +461,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         isLoading,
         needsOnboarding,
         pendingEmail,
+        connectionError,
         isSupabaseAuth: isSupabaseConfigured,
         isPasswordRecovery,
         canManage: role === 'OWNER' || role === 'MANAGER',
@@ -444,6 +471,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         completeOnboarding,
         requestPasswordReset,
         updatePassword,
+        retryConnection,
         logout,
         refreshStore,
         updateStore

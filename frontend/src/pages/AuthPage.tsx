@@ -4,7 +4,13 @@ import { Lock, Store as StoreIcon, KeyRound, CheckCircle2, LogOut } from 'lucide
 import type { AppLanguage } from '@vyapaarflow/shared';
 import { useStore } from '../context/StoreContext';
 import { useLanguage } from '../i18n/LanguageContext';
-import { api, getApiBaseUrl, isNativeMobileApp, setCustomApiBaseUrl } from '../lib/api';
+import {
+  api,
+  getApiBaseUrl,
+  isNativeMobileApp,
+  setCustomApiBaseUrl,
+  testServerConnection
+} from '../lib/api';
 
 export type AuthView = 'login' | 'register' | 'reset' | 'update-password' | 'onboarding';
 
@@ -28,12 +34,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView = 'login' }) => 
     completeOnboarding,
     requestPasswordReset,
     updatePassword,
+    retryConnection,
     logout,
     isSupabaseAuth,
     isPasswordRecovery,
     isAuthenticated,
     needsOnboarding,
-    pendingEmail
+    pendingEmail,
+    connectionError
   } = useStore();
   const { t, language, setLanguage } = useLanguage();
   const navigate = useNavigate();
@@ -67,10 +75,35 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView = 'login' }) => 
   const [confirmPassword, setConfirmPassword] = useState('');
   const [resetRequested, setResetRequested] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState('');
-  const [serverUrlOpen, setServerUrlOpen] = useState(false);
   const [serverUrlInput, setServerUrlInput] = useState(() => getApiBaseUrl());
+  const [serverStatus, setServerStatus] = useState<{
+    state: 'checking' | 'ok' | 'error';
+    message: string;
+  }>({ state: 'checking', message: 'Checking shop server...' });
   const nativeMobile = isNativeMobileApp();
   const turnstileRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!nativeMobile) return;
+    let active = true;
+    testServerConnection().then((res) => {
+      if (!active) return;
+      if (res.ok) {
+        setServerStatus({
+          state: 'ok',
+          message: `Connected (${res.latencyMs ?? 0}ms)`
+        });
+      } else {
+        setServerStatus({
+          state: 'error',
+          message: res.error || 'Shop server not reachable'
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [nativeMobile]);
 
   useEffect(() => {
     setView(initialView);
@@ -355,12 +388,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView = 'login' }) => 
               </div>
             )}
 
-            {error && (
+            {(error || connectionError) && (
               <div
                 role="alert"
                 className="px-3.5 py-2.5 rounded-lg bg-vermilion-soft border border-vermilion/25 text-vermilion text-xs leading-relaxed"
               >
-                {error}
+                {error || connectionError}
               </div>
             )}
 
@@ -709,39 +742,67 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView = 'login' }) => 
           </div>
 
           {nativeMobile && (
-            <div className="khata-card p-3.5 text-xs space-y-2.5">
-              <button
-                type="button"
-                onClick={() => setServerUrlOpen((v) => !v)}
-                className="w-full flex items-center justify-between text-ink-secondary font-medium"
-              >
-                <span>Shop Server URL</span>
-                <span className="font-mono text-[11px] text-ink-muted truncate max-w-[200px]">
-                  {getApiBaseUrl()}
+            <div className="khata-card p-4 text-xs space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-ink-primary">Shop Server Connection</span>
+                <span
+                  className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                    serverStatus.state === 'ok'
+                      ? 'bg-forest-soft text-forest'
+                      : serverStatus.state === 'checking'
+                        ? 'bg-khata-raised text-ink-secondary'
+                        : 'bg-vermilion-soft text-vermilion'
+                  }`}
+                >
+                  {serverStatus.state === 'ok'
+                    ? serverStatus.message
+                    : serverStatus.state === 'checking'
+                      ? 'Checking...'
+                      : 'Not connected'}
                 </span>
-              </button>
-              {serverUrlOpen && (
-                <div className="flex gap-2">
-                  <input
-                    type="url"
-                    value={serverUrlInput}
-                    onChange={(e) => setServerUrlInput(e.target.value)}
-                    placeholder="http://192.168.1.5:5000/api"
-                    className="khata-input h-9 text-xs font-mono flex-1"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomApiBaseUrl(serverUrlInput);
-                      setNotice(`Server URL set to ${getApiBaseUrl()}`);
-                      setServerUrlOpen(false);
-                    }}
-                    className="btn-secondary h-9 px-3 text-xs shrink-0"
-                  >
-                    Save
-                  </button>
-                </div>
+              </div>
+              {serverStatus.state === 'error' && (
+                <p className="text-[11px] text-vermilion leading-relaxed">{serverStatus.message}</p>
               )}
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  value={serverUrlInput}
+                  onChange={(e) => setServerUrlInput(e.target.value)}
+                  placeholder="http://192.168.1.5:5000/api"
+                  className="khata-input h-9 text-xs font-mono flex-1 min-w-0"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setError(null);
+                    setNotice(null);
+                    const saved = setCustomApiBaseUrl(serverUrlInput);
+                    setServerUrlInput(saved);
+                    setServerStatus({ state: 'checking', message: 'Testing...' });
+                    const res = await testServerConnection(saved);
+                    if (res.ok) {
+                      setServerStatus({
+                        state: 'ok',
+                        message: `Connected (${res.latencyMs ?? 0}ms)`
+                      });
+                      setNotice(`Connected to shop server: ${res.url}`);
+                      await retryConnection();
+                    } else {
+                      setServerStatus({
+                        state: 'error',
+                        message: res.error || 'Could not reach server'
+                      });
+                    }
+                  }}
+                  className="btn-secondary h-9 px-3 text-xs shrink-0"
+                >
+                  Test &amp; Save
+                </button>
+              </div>
+              <p className="text-[11px] text-ink-muted leading-relaxed">
+                Open VyapaarFlow Desktop on your PC (same Wi-Fi) → Plans &amp; Settings → Backups to view your PC&apos;s exact Wi-Fi server URL.
+              </p>
             </div>
           )}
         </div>

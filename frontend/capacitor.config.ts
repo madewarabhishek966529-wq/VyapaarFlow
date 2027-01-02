@@ -7,7 +7,8 @@ const config: CapacitorConfig = {
   appName: 'VyapaarFlow',
   webDir: 'dist',
   server: {
-    androidScheme: 'https',
+    // http://localhost is treated as a Secure Context (camera/mic work) while allowing LAN HTTP shop servers without Mixed-Content blocks
+    androidScheme: 'http',
     cleartext: true,
     ...(liveServerUrl ? { url: liveServerUrl } : {})
   },

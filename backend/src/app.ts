@@ -18,9 +18,12 @@ import salesRoutes from './routes/salesRoutes';
 import udhaarRoutes from './routes/udhaarRoutes';
 import supplierRoutes from './routes/supplierRoutes';
 import analyticsRoutes from './routes/analyticsRoutes';
+import backupRoutes from './routes/backupRoutes';
+import { scheduleAutoBackup } from './services/backupService';
 
 const app = express();
 
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(attachRequestId);
 
@@ -42,7 +45,11 @@ app.use(
   })
 );
 
-const MOBILE_APP_ORIGINS = new Set(['capacitor://localhost', 'https://localhost', 'http://localhost']);
+const MOBILE_APP_ORIGINS = new Set([
+  'capacitor://localhost',
+  'https://localhost',
+  'http://localhost'
+]);
 
 app.use(
   cors({
@@ -50,7 +57,7 @@ app.use(
       if (
         !origin ||
         MOBILE_APP_ORIGINS.has(origin) ||
-        (!ENV.isProd &&
+        (ENV.allowLanMobile &&
           /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(
             origin
           )) ||
@@ -140,12 +147,29 @@ app.use('/api/auth', authRoutes);
 // Require verified HttpOnly cookie or Bearer JWT + strict store ownership on all business endpoints
 app.use('/api', requireAuth);
 
+// Automatically regenerate per-store .xlsx & .csv backups after every successful data change
+app.use('/api', (req, res, next) => {
+  if (
+    !ENV.isTest &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
+    !req.path.startsWith('/backups')
+  ) {
+    res.on('finish', () => {
+      if (res.statusCode >= 200 && res.statusCode < 300 && req.storeId) {
+        scheduleAutoBackup(req.storeId, `${req.method} ${req.path}`);
+      }
+    });
+  }
+  next();
+});
+
 app.use('/api', storeRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/sales', salesRoutes);
 app.use('/api', udhaarRoutes);
 app.use('/api/suppliers', supplierRoutes);
 app.use('/api', analyticsRoutes);
+app.use('/api/backups', backupRoutes);
 
 // Serve built React SPA when running in unified Desktop / single-port app mode
 const spaIndexPath = path.join(ENV.frontendDistDir, 'index.html');

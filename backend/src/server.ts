@@ -6,7 +6,7 @@ import { logger } from './services/logger';
 async function start() {
   try {
     await connectDatabase();
-    const httpServer = app.listen(ENV.port, () => {
+    const httpServer = app.listen(ENV.port, '0.0.0.0', () => {
       logger.info(`VyapaarFlow API listening on http://localhost:${ENV.port}`, {
         env: ENV.nodeEnv
       });

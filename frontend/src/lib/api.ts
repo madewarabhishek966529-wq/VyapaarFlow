@@ -3,11 +3,27 @@ import { isSupabaseConfigured, supabase } from './supabase';
 const API_URL_STORAGE_KEY = 'vf_api_url';
 const ENV_API_URL =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_URL) || '';
+const DEFAULT_MOBILE_API_URL =
+  (typeof import.meta !== 'undefined' &&
+    (import.meta as any).env?.VITE_DEFAULT_MOBILE_API_URL) ||
+  '';
 
 export function isNativeMobileApp(): boolean {
   return Boolean(
     typeof window !== 'undefined' && (window as any).Capacitor?.isNativePlatform?.()
   );
+}
+
+export function normalizeApiBaseUrl(raw: string): string {
+  let cleaned = raw.trim().replace(/\/+$/, '');
+  if (!cleaned) return '';
+  if (!/^https?:\/\//i.test(cleaned)) {
+    cleaned = `http://${cleaned}`;
+  }
+  if (!cleaned.toLowerCase().endsWith('/api')) {
+    cleaned = `${cleaned}/api`;
+  }
+  return cleaned;
 }
 
 export function getApiBaseUrl(): string {
@@ -18,21 +34,61 @@ export function getApiBaseUrl(): string {
     // ignore storage access issues
   }
   if (ENV_API_URL) return String(ENV_API_URL).replace(/\/+$/, '');
-  // Android emulator maps 10.0.2.2 to host machine's localhost:5000
-  if (isNativeMobileApp()) return 'http://10.0.2.2:5000/api';
+  if (isNativeMobileApp()) {
+    if (DEFAULT_MOBILE_API_URL) return String(DEFAULT_MOBILE_API_URL).replace(/\/+$/, '');
+    return 'http://10.0.2.2:5000/api';
+  }
   return '/api';
 }
 
-export function setCustomApiBaseUrl(url: string): void {
-  const cleaned = url.trim().replace(/\/+$/, '');
+export function setCustomApiBaseUrl(url: string): string {
+  const normalized = normalizeApiBaseUrl(url);
   try {
-    if (!cleaned) {
+    if (!normalized) {
       localStorage.removeItem(API_URL_STORAGE_KEY);
     } else {
-      localStorage.setItem(API_URL_STORAGE_KEY, cleaned);
+      localStorage.setItem(API_URL_STORAGE_KEY, normalized);
     }
   } catch {
     // ignore storage errors
+  }
+  return getApiBaseUrl();
+}
+
+export async function testServerConnection(candidateUrl?: string): Promise<{
+  ok: boolean;
+  url: string;
+  latencyMs?: number;
+  error?: string;
+}> {
+  const baseUrl = candidateUrl ? normalizeApiBaseUrl(candidateUrl) : getApiBaseUrl();
+  if (!baseUrl) {
+    return { ok: false, url: '', error: 'Enter a valid server URL (e.g. http://192.168.1.5:5000/api)' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${baseUrl}/health`, {
+      method: 'GET',
+      signal: controller.signal
+    });
+    const latencyMs = Date.now() - started;
+    if (!res.ok) {
+      return { ok: false, url: baseUrl, error: `Server responded with HTTP ${res.status}` };
+    }
+    return { ok: true, url: baseUrl, latencyMs };
+  } catch (err: any) {
+    const timedOut = err?.name === 'AbortError';
+    return {
+      ok: false,
+      url: baseUrl,
+      error: timedOut
+        ? `Timed out reaching ${baseUrl}. Ensure PC VyapaarFlow is open on the same Wi-Fi.`
+        : `Cannot connect to ${baseUrl}. Ensure PC VyapaarFlow is open on the same Wi-Fi and firewall allows port 5000.`
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -51,6 +107,7 @@ export class ApiError extends Error {
 interface RequestOptions extends RequestInit {
   data?: unknown;
   skipAuthRefresh?: boolean;
+  timeoutMs?: number;
 }
 
 const PUBLIC_AUTH_ENDPOINTS =
@@ -108,11 +165,42 @@ async function buildAuthHeaders(extra?: HeadersInit, includeJson = true): Promis
   return headers;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 12000
+): Promise<Response> {
+  if (init.signal) {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err: any) {
+    const baseUrl = getApiBaseUrl();
+    if (err?.name === 'AbortError') {
+      throw new ApiError(
+        `Request timed out connecting to shop server (${baseUrl}). Check that VyapaarFlow Desktop is running on the same Wi-Fi.`,
+        0,
+        'SERVER_UNREACHABLE'
+      );
+    }
+    throw new ApiError(
+      `Cannot connect to shop server (${baseUrl}). Make sure VyapaarFlow Desktop is running on the same Wi-Fi or update the Shop Server URL.`,
+      0,
+      'SERVER_UNREACHABLE'
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestOptions = {}
 ): Promise<T> {
-  const { data: bodyData, skipAuthRefresh, ...fetchOpts } = options;
+  const { data: bodyData, skipAuthRefresh, timeoutMs = 12000, ...fetchOpts } = options;
   const headers = await buildAuthHeaders(fetchOpts.headers, true);
 
   const config: RequestInit = {
@@ -125,17 +213,18 @@ export async function apiRequest<T = any>(
     config.body = JSON.stringify(bodyData);
   }
 
-  let res = await fetch(`${getApiBaseUrl()}${endpoint}`, config);
+  let res = await fetchWithTimeout(`${getApiBaseUrl()}${endpoint}`, config, timeoutMs);
 
   // Silent single-flight refresh on expired access token
   if (res.status === 401 && !skipAuthRefresh && !PUBLIC_AUTH_ENDPOINTS.test(endpoint)) {
     const refreshed = await tryRefreshSession();
     if (refreshed) {
       const freshHeaders = await buildAuthHeaders(fetchOpts.headers, true);
-      res = await fetch(`${getApiBaseUrl()}${endpoint}`, {
-        ...config,
-        headers: freshHeaders
-      });
+      res = await fetchWithTimeout(
+        `${getApiBaseUrl()}${endpoint}`,
+        { ...config, headers: freshHeaders },
+        timeoutMs
+      );
     } else if (endpoint !== '/auth/me') {
       window.dispatchEvent(new Event('vf:session-expired'));
     }
@@ -153,30 +242,30 @@ export async function apiRequest<T = any>(
   return body;
 }
 
-async function downloadCsv(endpoint: string, filename: string): Promise<void> {
+async function downloadFile(endpoint: string, filename: string): Promise<void> {
   const baseUrl = getApiBaseUrl();
   let headers = await buildAuthHeaders(undefined, false);
-  let res = await fetch(`${baseUrl}${endpoint}`, {
-    method: 'GET',
-    credentials: 'include',
-    headers
-  });
+  let res = await fetchWithTimeout(
+    `${baseUrl}${endpoint}`,
+    { method: 'GET', credentials: 'include', headers },
+    30000
+  );
 
   if (res.status === 401) {
     const refreshed = await tryRefreshSession();
     if (refreshed) {
       headers = await buildAuthHeaders(undefined, false);
-      res = await fetch(`${baseUrl}${endpoint}`, {
-        method: 'GET',
-        credentials: 'include',
-        headers
-      });
+      res = await fetchWithTimeout(
+        `${baseUrl}${endpoint}`,
+        { method: 'GET', credentials: 'include', headers },
+        30000
+      );
     }
   }
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new ApiError(body?.message || 'Could not export CSV report', res.status, body?.code);
+    throw new ApiError(body?.message || 'Could not download file', res.status, body?.code);
   }
 
   const blob = await res.blob();
@@ -199,7 +288,8 @@ export const api = {
     apiRequest<T>(endpoint, { ...options, method: 'PUT', data }),
   delete: <T = any>(endpoint: string, options?: RequestOptions) =>
     apiRequest<T>(endpoint, { ...options, method: 'DELETE' }),
-  downloadCsv,
+  downloadFile,
+  downloadCsv: downloadFile,
   csvUrl: (endpoint: string) => `${getApiBaseUrl()}${endpoint}`
 };
 

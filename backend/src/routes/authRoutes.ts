@@ -28,6 +28,7 @@ import {
 } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { verifyTurnstileToken } from '../services/turnstile';
+import { scheduleAutoBackup } from '../services/backupService';
 
 const router = Router();
 
@@ -108,6 +109,7 @@ router.post('/register', authRateLimiter, async (req, res, next) => {
     await store.save();
 
     await issueSession(res, user);
+    if (!ENV.isTest) scheduleAutoBackup(store._id.toString(), 'shop-registered');
 
     res.status(201).json({
       success: true,
@@ -371,6 +373,7 @@ router.post('/supabase/onboard', authRateLimiter, async (req, res, next) => {
 
     store.ownerId = user._id;
     await store.save();
+    if (!ENV.isTest) scheduleAutoBackup(store._id.toString(), 'shop-onboarded');
 
     res.status(201).json({
       success: true,

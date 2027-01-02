@@ -37,7 +37,12 @@ export const ENV = {
   ),
   accessTokenTtl: process.env.JWT_EXPIRES_IN || '15m',
   refreshTokenTtl: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
-  cookieSecure: process.env.COOKIE_SECURE === 'true' || isProd,
+  cookieSecure:
+    process.env.COOKIE_SECURE === 'false'
+      ? false
+      : process.env.COOKIE_SECURE === 'true' || isProd,
+  allowEmbeddedDb: process.env.ALLOW_EMBEDDED_DB === 'true' || !isProd,
+  allowLanMobile: process.env.ALLOW_LAN_MOBILE === 'true' || !isProd,
   bcryptRounds: isProd ? 12 : 10,
   supabaseUrl:
     process.env.SUPABASE_URL?.trim() ||
@@ -55,5 +60,8 @@ export const ENV = {
   frontendDistDir:
     process.env.FRONTEND_DIST_DIR?.trim() ||
     path.resolve(__dirname, '../../../frontend/dist'),
-  localDbPath: process.env.VYAPAAR_DATA_DIR?.trim() || ''
+  localDbPath: process.env.VYAPAAR_DATA_DIR?.trim() || '',
+  backupDir:
+    process.env.VYAPAAR_BACKUP_DIR?.trim() ||
+    path.resolve(__dirname, '../../../backups')
 };

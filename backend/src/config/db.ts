@@ -21,7 +21,7 @@ export async function connectDatabase(): Promise<string> {
       });
       return ENV.mongodbUri;
     } catch {
-      if (ENV.isProd) {
+      if (!ENV.allowEmbeddedDb) {
         throw new Error('Production MongoDB connection failed. Refusing to fall back to in-memory DB.');
       }
       logger.warn('External MongoDB unavailable; starting embedded MongoDB for local app');
