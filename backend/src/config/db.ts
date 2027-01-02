@@ -29,12 +29,15 @@ export async function connectDatabase(): Promise<string> {
   }
 
   const { MongoMemoryServer } = await import('mongodb-memory-server');
+  const systemBinary = process.env.MONGOMS_SYSTEM_BINARY?.trim() || undefined;
+  const binaryOpts = systemBinary ? { binary: { systemBinary } } : {};
 
   // Persist local desktop app data on disk when VYAPAAR_DATA_DIR is provided
   if (!ENV.isTest && ENV.localDbPath) {
     try {
       fs.mkdirSync(ENV.localDbPath, { recursive: true });
       memoryServer = await MongoMemoryServer.create({
+        ...binaryOpts,
         instance: {
           dbPath: ENV.localDbPath,
           storageEngine: 'wiredTiger'
@@ -51,7 +54,7 @@ export async function connectDatabase(): Promise<string> {
     }
   }
 
-  memoryServer = await MongoMemoryServer.create();
+  memoryServer = await MongoMemoryServer.create(binaryOpts);
   const memUri = memoryServer.getUri();
   await mongoose.connect(memUri);
   logger.info('Connected to in-memory MongoDB', { uri: memUri });

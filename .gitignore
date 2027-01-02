@@ -5,6 +5,8 @@ coverage/
 backups/
 data/
 desktop/release/
+desktop/staging/
+VyapaarFlow-Setup.exe
 VyapaarFlow.apk
 VyapaarFlow-Reel-Ad.mp4
 frontend/android/.gradle/

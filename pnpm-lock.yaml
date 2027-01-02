@@ -37,6 +37,9 @@ importers:
       jsonwebtoken:
         specifier: ^9.0.2
         version: 9.0.3
+      mongodb-memory-server:
+        specifier: ^10.1.2
+        version: 10.4.3(bare-buffer@3.7.3)(supports-color@8.1.1)
       mongoose:
         specifier: ^8.8.2
         version: 8.24.10(supports-color@8.1.1)
@@ -74,9 +77,6 @@ importers:
       jest:
         specifier: ^29.7.0
         version: 29.7.0(@types/node@22.20.5)(supports-color@8.1.1)(ts-node@10.9.2(@types/node@22.20.5)(typescript@5.9.3))
-      mongodb-memory-server:
-        specifier: ^10.1.2
-        version: 10.4.3(bare-buffer@3.7.3)(supports-color@8.1.1)
       supertest:
         specifier: ^7.0.0
         version: 7.3.2(supports-color@8.1.1)

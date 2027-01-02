@@ -223,9 +223,22 @@ function launchAndroid(buildApkOnly) {
 
 function buildDesktopWin() {
   ensureBuilt(true);
-  console.log('[VyapaarFlow] Packaging Windows Desktop App (.exe)...');
+  console.log('[VyapaarFlow] Packaging compressed Windows Desktop Setup Installer (.exe)...');
   runSync(`${pm} --filter @vyapaarflow/desktop run build:win`);
-  console.log(`\n[VyapaarFlow] Desktop installer ready in: ${path.join(ROOT, 'desktop', 'release')}`);
+  const releaseDir = path.join(ROOT, 'desktop', 'release');
+  const setupExe = fs
+    .readdirSync(releaseDir)
+    .find((f) => f.startsWith('VyapaarFlow-Setup') && f.endsWith('.exe'));
+  if (setupExe) {
+    const src = path.join(releaseDir, setupExe);
+    const dst = path.join(ROOT, 'VyapaarFlow-Setup.exe');
+    fs.copyFileSync(src, dst);
+    console.log(`\n[VyapaarFlow] Windows Setup Installer ready:`);
+    console.log(`  • ${dst}`);
+    console.log(`  • ${src}`);
+  } else {
+    console.log(`\n[VyapaarFlow] Desktop installer ready in: ${releaseDir}`);
+  }
 }
 
 switch (mode) {

@@ -141,7 +141,10 @@ async function resolveAppUrl() {
   }
 
   const port = await findFreePort(5000);
-  const dataDir = path.join(app.getPath('userData'), 'mongodb-data');
+  const userDataDir = app.getPath('userData');
+  fs.mkdirSync(userDataDir, { recursive: true });
+  const dataDir = path.join(userDataDir, 'mongodb-data');
+  const bundledMongod = path.join(ROOT_DIR, 'mongodb', 'mongod.exe');
   const childEnv = {
     ...process.env,
     PORT: String(port),
@@ -149,15 +152,20 @@ async function resolveAppUrl() {
     SERVE_FRONTEND: 'true',
     FRONTEND_DIST_DIR: FRONTEND_DIST,
     FRONTEND_URL: `http://localhost:${port}`,
-    VYAPAAR_DATA_DIR: dataDir
+    VYAPAAR_DATA_DIR: dataDir,
+    ...(fs.existsSync(bundledMongod) ? { MONGOMS_SYSTEM_BINARY: bundledMongod } : {})
   };
 
   if (app.isPackaged) {
+    const logStream = fs.createWriteStream(path.join(userDataDir, 'backend.log'), { flags: 'a' });
     managedChild = spawn(process.execPath, [backendEntry], {
       cwd: BACKEND_DIR,
-      stdio: 'inherit',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
       env: { ...childEnv, ELECTRON_RUN_AS_NODE: '1' }
     });
+    managedChild.stdout?.pipe(logStream);
+    managedChild.stderr?.pipe(logStream);
   } else {
     managedChild = spawn(process.platform === 'win32' ? 'node.exe' : 'node', [backendEntry], {
       cwd: BACKEND_DIR,
